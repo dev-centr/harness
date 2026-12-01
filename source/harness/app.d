@@ -1,10 +1,13 @@
 module harness.app;
 
-import harness.rt;
+import harness.acp;
+import harness.mcp;
 import harness.mixr;
 import harness.models;
 import harness.pathcheck;
+import harness.rt;
 import harness.server;
+import harness.session;
 import harness.store;
 
 import std.array : split;
@@ -47,6 +50,26 @@ int main(string[] args)
         return cmdServe(args, pathHealth);
     case "route":
         return cmdRoute(args);
+    case "prompt":
+        return cmdPrompt(args);
+    case "steer":
+        return cmdSteer(args);
+    case "interrupt":
+        return cmdInterrupt(args);
+    case "cancel":
+        return cmdCancel(args);
+    case "complete":
+        return cmdComplete(args);
+    case "peek":
+        return cmdPeek(args);
+    case "wait":
+        return cmdWait(args);
+    case "approve":
+        return cmdApprove(args);
+    case "mcp":
+        return cmdMcp(args);
+    case "acp":
+        return cmdAcp(args);
     default:
         printUsage();
         return 1;
@@ -181,6 +204,151 @@ int cmdRoute(string[] args)
     return 0;
 }
 
+SessionControl openControl(string[] args)
+{
+    SessionControl sc;
+    sc.store.root = args[1];
+    sc.ensure();
+    return sc;
+}
+
+int writeSession(JSONValue payload)
+{
+    writeln(payload.toPrettyString());
+    return 0;
+}
+
+int failSession(SessionError e)
+{
+    stderr.writeln(e.code, ": ", e.msg);
+    return 1;
+}
+
+int cmdPrompt(string[] args)
+{
+    string node, text, caller, key;
+    getopt(args, "node", &node, "text", &text, "caller", &caller, "idempotency-key", &key);
+    if (args.length < 2 || !node.length || !text.length)
+        return 1;
+    auto sc = openControl(args);
+    try
+        return writeSession(sc.prompt(caller, node, text, key));
+    catch (SessionError e)
+        return failSession(e);
+}
+
+int cmdSteer(string[] args)
+{
+    string node, text, caller;
+    getopt(args, "node", &node, "text", &text, "caller", &caller);
+    if (args.length < 2 || !node.length || !text.length)
+        return 1;
+    auto sc = openControl(args);
+    try
+        return writeSession(sc.steer(caller, node, text));
+    catch (SessionError e)
+        return failSession(e);
+}
+
+int cmdInterrupt(string[] args)
+{
+    string node, caller;
+    getopt(args, "node", &node, "caller", &caller);
+    if (args.length < 2 || !node.length)
+        return 1;
+    auto sc = openControl(args);
+    try
+        return writeSession(sc.interrupt(caller, node));
+    catch (SessionError e)
+        return failSession(e);
+}
+
+int cmdCancel(string[] args)
+{
+    string node, caller;
+    getopt(args, "node", &node, "caller", &caller);
+    if (args.length < 2 || !node.length)
+        return 1;
+    auto sc = openControl(args);
+    try
+        return writeSession(sc.cancel(caller, node));
+    catch (SessionError e)
+        return failSession(e);
+}
+
+int cmdComplete(string[] args)
+{
+    string node, caller, summary;
+    getopt(args, "node", &node, "caller", &caller, "summary", &summary);
+    if (args.length < 2 || !node.length)
+        return 1;
+    auto sc = openControl(args);
+    try
+        return writeSession(sc.complete(caller, node, summary));
+    catch (SessionError e)
+        return failSession(e);
+}
+
+int cmdPeek(string[] args)
+{
+    string node, caller;
+    int limit = 8;
+    getopt(args, "node", &node, "caller", &caller, "limit", &limit);
+    if (args.length < 2 || !node.length)
+        return 1;
+    auto sc = openControl(args);
+    try
+        return writeSession(sc.peek(caller, node, limit));
+    catch (SessionError e)
+        return failSession(e);
+}
+
+int cmdWait(string[] args)
+{
+    string node, target, caller, mode = "warn";
+    getopt(args, "node", &node, "target", &target, "caller", &caller, "mode", &mode);
+    if (args.length < 2 || !target.length)
+        return 1;
+    auto sc = openControl(args);
+    try
+        return writeSession(sc.wait(caller, node, target, mode));
+    catch (SessionError e)
+        return failSession(e);
+}
+
+int cmdApprove(string[] args)
+{
+    string node, caller, approval, decision;
+    getopt(args, "node", &node, "caller", &caller, "approval", &approval, "decision", &decision);
+    if (args.length < 2 || !node.length || (decision != "approve" && decision != "deny"))
+        return 1;
+    auto sc = openControl(args);
+    try
+        return writeSession(sc.decide(caller, node, approval, decision == "approve"));
+    catch (SessionError e)
+        return failSession(e);
+}
+
+int cmdMcp(string[] args)
+{
+    if (args.length < 2)
+        return 1;
+    SessionControl sc;
+    sc.store.root = args[1];
+    serveMcp(sc);
+    return 0;
+}
+
+int cmdAcp(string[] args)
+{
+    if (args.length < 2)
+        return 1;
+    SessionControl sc;
+    sc.store.root = args[1];
+    serveAcp(sc);
+    return 0;
+}
+
 void printUsage()
 {
     writeln(`harness — DevCentr actor-model harness (D + tgc)
@@ -189,9 +357,19 @@ Commands:
   harness init <chat-root> [--title=...]
   harness spawn <chat-root> --parent=... --type=task|discussion|disambiguation [--title=...]
   harness message <chat-root> --node=... --text=... [--propose-spawn]
+  harness prompt <chat-root> --node=... --text=... [--caller=...]
+  harness steer <chat-root> --node=... --text=... [--caller=...]
+  harness interrupt <chat-root> --node=... [--caller=...]
+  harness cancel <chat-root> --node=... [--caller=...]
+  harness complete <chat-root> --node=... [--summary=...] [--caller=...]
+  harness peek <chat-root> --node=... [--limit=8] [--caller=...]
+  harness wait <chat-root> --target=... [--node=...] [--mode=warn|enforce] [--caller=...]
+  harness approve <chat-root> --node=... --decision=approve|deny [--approval=...] [--caller=...]
   harness status <chat-root> --node=... --status=running|done|...
   harness graph <chat-root>
   harness serve <chat-root> [--port=8765] [--policy=balanced]
   harness route <chat-root> --node=... [--hint=...]
+  harness mcp <chat-root>
+  harness acp <chat-root>
 `);
 }

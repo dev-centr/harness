@@ -27,6 +27,7 @@ Harness is **D only**, enables **tgc** (thread-local GC) by default, persists it
 | **desk views** | **Linear** / **Grid** / **Tree** — discussion vs workers separation; fork drill-in for full node transcript |
 | **plan queue** | Cross-cutting **plan-stack** dock (`GET /api/plan-queue`) — ETA-sized speculative waits; not a 4th view mode |
 | **env guard** | Automatic Windows `PATH` truncation detection & process repair on launch; desk alert banner + `GET /api/env-health` linking to [Windows PATH truncation docs](https://docs.devcentr.org/general-knowledge/reference/windows-path-truncation/) |
+| **session** | Shared control plane: sibling threads, `harness serve` `/api/session/*`, `harness mcp`, `harness acp` |
 
 ## Contents
 
@@ -36,6 +37,7 @@ Harness is **D only**, enables **tgc** (thread-local GC) by default, persists it
 - [Disk layout](#disk-layout)
 - [Harness configuration](#harness-configuration)
 - [Architecture](#architecture)
+- [Session control](#session-control)
 - [Built with](#built-with)
 
 ## Changelog
@@ -99,10 +101,27 @@ Task nodes spawn with `gitCloseout=coordinator-batch` and a system brief: **comm
 
 ## Architecture
 
-- **Long-lived:** `harness serve` — supervisor + HTTP desk (future: `harnessd` RPC for thin CLI clients).
+- **Long-lived:** `harness serve` — supervisor, HTTP desk, and the session API under `/api/session/*`.
+- **Adapters:** `harness mcp` (stdio MCP tools) and `harness acp` (Agent Client Protocol v2) call that same session API.
 - **One-shot:** CLI subcommands touch disk directly (git-shaped); no Python, no embedded interpreter per invoke.
 - **tgc:** per-thread heaps; collections do not stop-the-world sibling threads — fits actor swarms + `@nogc` workers.
 - **Discovery vs routing:** [Open Provider Registry / UniProvider](https://github.com/dev-centr/uniprovider) finds endpoints; **Mixr** chooses models. Prefer OPR manifests over hard-coding a single local runner brand.
+
+<p align="right">(<a href="#top">back to top</a>)</p>
+
+## Session control
+
+Sibling threads and other harnesses use one verb set. A call returns when the graph has accepted it. `prompt` returns `nodeId` and `turnId` and leaves the turn `running` until `steer`, `interrupt`, `cancel`, or `complete`.
+
+A node may control itself and its descendants. It may prompt an ancestor, and it may not cancel that ancestor. Callers from outside the graph use an id that starts with `ext:`.
+
+```powershell
+.\harness.exe prompt .\my-chat --node=coordinator --text="sync the docs"
+.\harness.exe mcp .\my-chat
+.\harness.exe acp .\my-chat
+```
+
+`harness mcp` is the tool door (`harness_list`, `harness_peek`, `harness_spawn`, `harness_prompt`, `harness_steer`, `harness_interrupt`, `harness_wait`, `harness_approval`, `harness_approve`, `harness_complete`). `harness acp` is the editor door: `session/new`, `session/prompt`, `session/cancel`. The agent-bus profile for this release maps those MCP tools as `layer=mcp`.
 
 <p align="right">(<a href="#top">back to top</a>)</p>
 

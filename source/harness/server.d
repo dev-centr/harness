@@ -5,6 +5,7 @@ import harness.mixr;
 import harness.models;
 import harness.pathcheck;
 import harness.planstack;
+import harness.session;
 import harness.store;
 import harness.temporal;
 import harness.waitgraph;
@@ -102,6 +103,12 @@ string handleRequest(ref ServerContext ctx, string req)
     if (bi >= 0 && method == "POST")
         body = req[bi + 4 .. $];
 
+    if (path.startsWith("/api/session"))
+    {
+        auto answered = dispatchSession(ctx.store, &ctx.mixr, method, path, query, body);
+        return formatResponse(answered.code, answered.ctype, answered.body);
+    }
+
     if (method == "GET")
     {
         if (path == "/" || path == "/index.html")
@@ -162,7 +169,7 @@ string handleRequest(ref ServerContext ctx, string req)
             JSONValue o = JSONValue.emptyObject;
             o["ok"] = JSONValue(true);
             o["name"] = JSONValue("harness");
-            o["version"] = JSONValue("0.5.0");
+            o["version"] = JSONValue(harnessVersion);
             o["mixr"] = ctx.mixr.statusJson();
             o["pathHealth"] = ctx.pathHealth.toJson();
             return jsonResponse(200, o);

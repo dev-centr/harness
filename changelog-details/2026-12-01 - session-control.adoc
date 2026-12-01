@@ -1,0 +1,35 @@
+= 2026-12-01
+
+== Session control for threads and other harnesses
+
+Sibling nodes and outside harnesses call the same session verbs. HTTP on `harness serve` is the full door. `harness mcp` and `harness acp` are adapters.
+
+== Verbs
+
+A call returns when the graph has accepted it. A model run is a turn id plus a mailbox.
+
+* `list` and `peek` read mailbox summaries. `peek` returns the active turn and at most 40 transcript lines.
+* `spawn` writes the parent, the child, and the graph edge before the child accepts traffic.
+* `prompt` opens a turn and returns `nodeId` and `turnId`. It does not wait for a model.
+* `steer` appends guidance to the open turn.
+* `interrupt` and `cancel` stop the open turn. The node stays addressable.
+* `complete` marks the turn done and returns the node to idle.
+* `wait` records `warn` or `enforce` against another node.
+* `approval`, `approve`, and `deny` hold a turn for one action and then resolve it.
+
+== Who may call
+
+* A node may prompt, steer, interrupt, cancel, and approve itself and its descendants.
+* A node may prompt an ancestor. It may not steer, interrupt, or cancel that ancestor.
+* A caller whose id starts with `ext:` is outside the graph and may control every node in that chat root. `harness mcp` uses `ext:mcp`. `harness acp` uses `ext:acp`.
+
+== Doors
+
+* In-process code and the CLI call `SessionControl` in `source/harness/session.d`.
+* `harness serve` adds `/api/session/*`. `GET /api/session/subscribe` writes the event backlog as `text/event-stream` and closes. `GET /api/session/events` returns the same backlog as JSON.
+* `harness mcp <chat-root>` speaks MCP over stdio. Tool calls return immediately. `harness_prompt` returns ids. It does not block until a model finishes.
+* `harness acp <chat-root>` speaks Agent Client Protocol v2 over stdio. `session/prompt` returns `messageId` and a `running` state update. `session/cancel` interrupts the turn.
+
+Turns live in `nodes/{id}/turns.jsonl`. Graph events live in `orchestrator/events.jsonl`. One-line refs also land on the metathread.
+
+Version **0.6.0**.

@@ -2,6 +2,16 @@
 :toc: preamble
 :toclevels: 3
 
+== 2026-12-01
+
+=== Session control for threads and other harnesses
+
+* One session-control implementation now serves sibling nodes, the HTTP desk, MCP, and ACP.
+* `prompt` returns a turn id immediately. Steer, interrupt, cancel, complete, wait, and approve use that same turn.
+* A node may control itself and its descendants, and may prompt an ancestor. External callers use an `ext:` id.
+* `harness mcp` exposes the verbs as short MCP tools. `harness acp` speaks Agent Client Protocol v2. Version **0.6.0**.
+* link:changelog-details/2026-12-01 - session-control.adoc[Details]
+
 == 2026-11-24
 
 === Windows PATH truncation detection, auto-repair, and UI alert

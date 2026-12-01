@@ -12,7 +12,7 @@ import std.datetime.timezone : UTC;
 import std.exception : enforce;
 import std.file : append, dirEntries, exists, mkdirRecurse, readText, SpanMode, write;
 import std.format : format;
-import std.json : JSONValue, parseJSON;
+import std.json : JSONType, JSONValue, parseJSON;
 import std.path : buildPath, dirName;
 import std.range : empty;
 import std.string : strip, toLower;
@@ -57,6 +57,8 @@ struct ChatStore
     string timelineDir() const @safe { return buildPath(root, "timeline"); }
     string graphPath() const @safe { return buildPath(root, "graph.json"); }
     string metaPath() const @safe { return buildPath(orchDir, "meta.jsonl"); }
+    string eventsPath() const @safe { return buildPath(orchDir, "events.jsonl"); }
+    string turnsPath(string nodeId) const @safe { return buildPath(nodeDir(nodeId), "turns.jsonl"); }
 
     void ensureLayout()
     {
@@ -312,6 +314,54 @@ struct ChatStore
         return node;
     }
 
+    void appendTurn(string nodeId, JSONValue rec)
+    {
+        mkdirRecurse(nodeDir(nodeId));
+        append(turnsPath(nodeId), rec.toString() ~ "\n");
+    }
+
+    JSONValue[] readTurns(string nodeId)
+    {
+        return readJsonLines(turnsPath(nodeId));
+    }
+
+    long appendEvent(string verb, string nodeId, string turnId, string caller, string summary)
+    {
+        ensureLayout();
+        auto lines = readJsonLines(eventsPath);
+        long seq = 1;
+        if (lines.length && ("seq" in lines[$ - 1]) && lines[$ - 1]["seq"].type == JSONType.integer)
+            seq = lines[$ - 1]["seq"].integer + 1;
+        JSONValue rec = JSONValue.emptyObject;
+        rec["seq"] = JSONValue(seq);
+        rec["at"] = JSONValue(utcNow());
+        rec["verb"] = JSONValue(verb);
+        rec["node"] = JSONValue(nodeId);
+        rec["turn"] = JSONValue(turnId);
+        rec["caller"] = JSONValue(caller);
+        rec["summary"] = JSONValue(summary);
+        append(eventsPath, rec.toString() ~ "\n");
+        return seq;
+    }
+
+    JSONValue[] readEvents(long after, string nodeId, int limit)
+    {
+        JSONValue[] out_;
+        foreach (rec; readJsonLines(eventsPath))
+        {
+            if ("seq" !in rec || rec["seq"].type != JSONType.integer)
+                continue;
+            if (rec["seq"].integer <= after)
+                continue;
+            if (nodeId.length && ("node" !in rec || rec["node"].str != nodeId))
+                continue;
+            out_ ~= rec;
+        }
+        if (limit > 0 && out_.length > cast(size_t) limit)
+            out_ = out_[$ - cast(size_t) limit .. $];
+        return out_;
+    }
+
     bool proposeSpawnFromMessage(string nodeId, string userText, out NodeRecord spawned)
     {
         string lower = userText.toLower;
@@ -338,4 +388,15 @@ struct ChatStore
             "Model-proposed spawn on drift");
         return true;
     }
+}
+
+JSONValue[] readJsonLines(string path)
+{
+    JSONValue[] lines;
+    if (!exists(path))
+        return lines;
+    foreach (l; readText(path).splitter('\n'))
+        if (l.strip.length)
+            lines ~= parseJSON(l);
+    return lines;
 }
