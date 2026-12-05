@@ -3,6 +3,7 @@ module harness.session;
 import harness.mixr;
 import harness.models;
 import harness.store;
+import harness.styleprofile;
 import harness.waitgraph;
 
 import std.algorithm : startsWith;
@@ -11,7 +12,7 @@ import std.conv : to;
 import std.json : JSONType, JSONValue, parseJSON;
 import std.string : indexOf, strip;
 
-enum harnessVersion = "0.6.0";
+enum harnessVersion = "0.7.0";
 
 /// A caller may steer its own node and its descendants. A child may prompt its parent.
 /// It may not steer, interrupt, or cancel an ancestor. `ext:` callers are scoped to this graph.
@@ -90,7 +91,7 @@ struct SessionControl
     }
 
     JSONValue spawn(string caller, string parentId, string type, string title, string topic,
-        string reason, bool disambiguation)
+        string reason, bool disambiguation, string model = "", string styleMode = "")
     {
         auto who = normalizeCaller(caller);
         requireControl(who, parentId);
@@ -102,7 +103,6 @@ struct SessionControl
         {
             auto plan = mixr.route(child, title.length ? title : topic);
             mixr.applyToNode(child, plan);
-            store.saveNode(child);
             route = plan.toJson();
             JSONValue meta = JSONValue.emptyObject;
             meta["node"] = JSONValue(child.id);
@@ -110,10 +110,12 @@ struct SessionControl
                 meta[k] = v;
             store.appendMetathread("route", meta);
         }
+        auto choice = applyStyle(store, child, model, styleMode);
         note(who, "spawn", child.id, "", child.summary);
         JSONValue o = JSONValue.emptyObject;
         o["node"] = child.toJson();
         o["route"] = route;
+        o["style"] = choice.toJson();
         return o;
     }
 
@@ -128,7 +130,7 @@ struct SessionControl
         {
             JSONValue prior;
             if (findIdempotent(nodeId, idempotencyKey, prior))
-                return turnResult(nodeId, prior);
+                return turnResult(store, nodeId, prior);
         }
         JSONValue open;
         if (findOpenTurn(nodeId, open))
@@ -153,7 +155,7 @@ struct SessionControl
         auto summary = clip(text, 80);
         store.setStatus(nodeId, NodeStatus.running, summary);
         note(who, "prompt", nodeId, turnId, summary);
-        return turnResult(nodeId, turn);
+        return turnResult(store, nodeId, turn);
     }
 
     JSONValue steer(string caller, string nodeId, string text)
@@ -174,7 +176,7 @@ struct SessionControl
         store.appendTurn(nodeId, turn);
         store.appendChat(nodeId, ChatLine("system", "steer " ~ turn["id"].str ~ ": " ~ clip(text, 120), 0));
         note(who, "steer", nodeId, turn["id"].str, clip(text, 80));
-        return turnResult(nodeId, turn);
+        return turnResult(store, nodeId, turn);
     }
 
     JSONValue interrupt(string caller, string nodeId)
@@ -204,7 +206,7 @@ struct SessionControl
         store.saveNode(node);
         store.appendChat(nodeId, ChatLine("system", "complete " ~ turn["id"].str ~ ": " ~ clip(summary, 120), 0));
         note(who, "complete", nodeId, turn["id"].str, clip(summary, 80));
-        return turnResult(nodeId, turn);
+        return turnResult(store, nodeId, turn);
     }
 
     JSONValue wait(string caller, string nodeId, string target, string mode)
@@ -264,7 +266,7 @@ struct SessionControl
         node.awaitingUser = true;
         store.saveNode(node);
         note(who, "approval", nodeId, turn["id"].str, action);
-        return turnResult(nodeId, turn);
+        return turnResult(store, nodeId, turn);
     }
 
     JSONValue decide(string caller, string nodeId, string approvalId, bool allow)
@@ -286,7 +288,7 @@ struct SessionControl
         node.awaitingUser = false;
         store.saveNode(node);
         note(who, allow ? "approve" : "deny", nodeId, turn["id"].str, summary);
-        return turnResult(nodeId, turn);
+        return turnResult(store, nodeId, turn);
     }
 
     JSONValue events(long after, string nodeId, int limit)
@@ -334,7 +336,7 @@ private:
         store.saveNode(node);
         store.appendChat(nodeId, ChatLine("system", verb ~ " " ~ turn["id"].str, 0));
         note(who, verb, nodeId, turn["id"].str, state);
-        return turnResult(nodeId, turn);
+        return turnResult(store, nodeId, turn);
     }
 
     void note(string caller, string verb, string nodeId, string turnId, string summary)
@@ -469,14 +471,21 @@ JSONValue cloneObject(JSONValue j)
     return o;
 }
 
-JSONValue turnResult(string nodeId, JSONValue turn)
+JSONValue turnResult(ref ChatStore store, string nodeId, JSONValue turn)
 {
     JSONValue o = JSONValue.emptyObject;
-    o["nodeId"] = JSONValue(nodeId);
-    o["turnId"] = turn["id"];
-    o["state"] = turn["state"];
-    o["turn"] = turn;
-    return o;
+        o["nodeId"] = JSONValue(nodeId);
+        o["turnId"] = turn["id"];
+        o["state"] = turn["state"];
+        o["turn"] = turn;
+        auto styled = store.loadNode(nodeId);
+        if (styled.styleMode.length)
+        {
+            o["styleMode"] = JSONValue(styled.styleMode);
+            o["stylePolarity"] = JSONValue(styled.stylePolarity);
+            o["styleProfile"] = JSONValue(styled.styleProfile);
+        }
+        return o;
 }
 
 string clip(string text, size_t max)
@@ -546,7 +555,8 @@ SessionHttp dispatchSession(ref ChatStore store, Mixr* mixr, string method, stri
             throw new SessionError("not_found", "unknown session route");
         if (path == "/api/session/spawn")
             return jsonOk(sc.spawn(caller, needStr(j, "parentId"), needStr(j, "type"), optStr(j, "title"),
-                optStr(j, "topic"), optStr(j, "reason"), optBool(j, "disambiguation")));
+                optStr(j, "topic"), optStr(j, "reason"), optBool(j, "disambiguation"),
+                optStr(j, "model"), optStr(j, "styleMode")));
         if (path == "/api/session/prompt")
             return jsonOk(sc.prompt(caller, needStr(j, "nodeId"), needStr(j, "text"), optStr(j, "idempotencyKey")));
         if (path == "/api/session/steer")

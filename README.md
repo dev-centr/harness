@@ -62,7 +62,7 @@ dub test
 
 ```powershell
 .\harness.exe init .\my-chat
-.\harness.exe spawn .\my-chat --parent=coordinator --type=task --title=docs-sync
+.\harness.exe spawn .\my-chat --parent=coordinator --type=task --title=docs-sync --model=grok-4.7-high
 .\harness.exe serve .\my-chat --port=8765
 ```
 
@@ -121,7 +121,9 @@ A node may control itself and its descendants. It may prompt an ancestor, and it
 .\harness.exe acp .\my-chat
 ```
 
-`harness mcp` is the tool door (`harness_list`, `harness_peek`, `harness_spawn`, `harness_prompt`, `harness_steer`, `harness_interrupt`, `harness_wait`, `harness_approval`, `harness_approve`, `harness_complete`). `harness acp` is the editor door: `session/new`, `session/prompt`, `session/cancel`. The agent-bus profile for this release maps those MCP tools as `layer=mcp`.
+`spawn` accepts `model` and `styleMode`. The node stores the matched profile, and the child transcript starts with a prose brief from `catalogs/model-style-profiles.sdl` in agent-rules. That paragraph replaces host stock writing-style guidelines. Safety and harness rendering stay. An explicit model replaces the Mixr pick.
+
+`harness mcp` is the tool door (`harness_list`, `harness_peek`, `harness_spawn`, `harness_prompt`, `harness_steer`, `harness_interrupt`, `harness_wait`, `harness_approval`, `harness_approve`, `harness_complete`). `harness_spawn` takes `model` and `styleMode`. `harness acp` is the editor door: `session/new`, `session/prompt`, `session/cancel`. The agent-bus profile for this release maps those MCP tools as `layer=mcp`.
 
 <p align="right">(<a href="#top">back to top</a>)</p>
 

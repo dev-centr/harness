@@ -28,6 +28,13 @@ unittest
     sc.ensure();
     auto spawned = sc.spawn("ext:test", "coordinator", "task", "docs-sync", "", "wave", false);
     auto taskId = spawned["node"]["id"].str;
+    auto neon = sc.spawn("ext:test", "coordinator", "task", "copy", "", "voice", false, "gemini-4-neon-high", "");
+    assert(neon["node"]["styleMode"].str == "minimal");
+    assert(neon["node"]["stylePolarity"].str == "negative-ok");
+    assert(neon["style"]["brief"].str.canFind("do not apply"));
+    auto grokNode = sc.spawn("ext:test", "coordinator", "task", "summary", "", "voice", false, "grok-4.7-xhigh", "");
+    assert(grokNode["node"]["styleProfile"].str == "grok-4.7");
+    assert(grokNode["node"]["stylePolarity"].str == "positive");
     auto child = sc.spawn("coordinator", taskId, "task", "child-job", "", "nested", false);
     auto childId = child["node"]["id"].str;
 
@@ -75,6 +82,9 @@ unittest
 
     ServerContext ctx;
     ctx.store = sc.store;
+    auto httpSpawn = handleRequest(ctx, "POST /api/session/spawn HTTP/1.1\r\n\r\n" ~
+        `{"parentId":"coordinator","type":"task","title":"neon-http","caller":"ext:desk","model":"gemini-4-neon-high"}`);
+    assert(httpSpawn.canFind("negative-ok"));
     auto http = handleRequest(ctx, "POST /api/session/prompt HTTP/1.1\r\n\r\n" ~
         `{"nodeId":"` ~ taskId ~ `","text":"from the desk","caller":"ext:desk"}`);
     assert(http.canFind("200 OK"));

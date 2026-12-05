@@ -85,7 +85,7 @@ private JSONValue toolsList()
         `{"type":"object","properties":{"nodeId":{"type":"string"},"limit":{"type":"integer"},"caller":{"type":"string"}},"required":["nodeId"],"additionalProperties":false}`);
     tools.array ~= tool("harness_spawn",
         "Spawn a child node. Returns when the graph has accepted the child.",
-        `{"type":"object","properties":{"parentId":{"type":"string"},"type":{"type":"string","enum":["task","discussion","disambiguation"]},"title":{"type":"string"},"topic":{"type":"string"},"reason":{"type":"string"},"caller":{"type":"string"}},"required":["parentId","type"],"additionalProperties":false}`);
+        `{"type":"object","properties":{"parentId":{"type":"string"},"type":{"type":"string","enum":["task","discussion","disambiguation"]},"title":{"type":"string"},"topic":{"type":"string"},"reason":{"type":"string"},"model":{"type":"string"},"styleMode":{"type":"string"},"caller":{"type":"string"}},"required":["parentId","type"],"additionalProperties":false}`);
     tools.array ~= tool("harness_prompt",
         "Open a turn on a node and return nodeId and turnId immediately. Does not wait for a model.",
         `{"type":"object","properties":{"nodeId":{"type":"string"},"text":{"type":"string"},"idempotencyKey":{"type":"string"},"caller":{"type":"string"}},"required":["nodeId","text"],"additionalProperties":false}`);
@@ -131,7 +131,7 @@ private JSONValue callTool(ref SessionControl sc, JSONValue params)
             break;
         case "harness_spawn":
             payload = sc.spawn(caller, argStr(args, "parentId"), argStr(args, "type"), argStr(args, "title"),
-                argStr(args, "topic"), argStr(args, "reason"), false);
+                argStr(args, "topic"), argStr(args, "reason"), false, argStr(args, "model"), argStr(args, "styleMode"));
             break;
         case "harness_prompt":
             payload = sc.prompt(caller, argStr(args, "nodeId"), argStr(args, "text"), argStr(args, "idempotencyKey"));

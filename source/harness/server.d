@@ -7,6 +7,7 @@ import harness.pathcheck;
 import harness.planstack;
 import harness.session;
 import harness.store;
+import harness.styleprofile;
 import harness.temporal;
 import harness.waitgraph;
 
@@ -15,7 +16,7 @@ import std.algorithm : endsWith, startsWith;
 import std.conv : to;
 import std.datetime.timezone;
 import std.file : exists, readText, thisExePath;
-import std.json : JSONValue, parseJSON;
+import std.json : JSONType, JSONValue, parseJSON;
 import std.socket;
 import std.stdio : writeln;
 import std.path : buildPath, dirName;
@@ -230,7 +231,9 @@ string handleRequest(ref ServerContext ctx, string req)
                 ("disambiguation" in j) && j["disambiguation"].boolean);
             auto plan = ctx.mixr.route(child, ("title" in j) ? j["title"].str : "");
             ctx.mixr.applyToNode(child, plan);
-            ctx.store.saveNode(child);
+            string explicitModel = ("model" in j && j["model"].type == JSONType.string) ? j["model"].str : "";
+            string styleMode = ("styleMode" in j && j["styleMode"].type == JSONType.string) ? j["styleMode"].str : "";
+            auto choice = applyStyle(ctx.store, child, explicitModel, styleMode);
             JSONValue route = JSONValue.emptyObject;
             route["node"] = JSONValue(child.id);
             foreach (string k, v; plan.toJson().object)
@@ -239,6 +242,7 @@ string handleRequest(ref ServerContext ctx, string req)
             JSONValue o = JSONValue.emptyObject;
             o["node"] = child.toJson();
             o["route"] = plan.toJson();
+            o["style"] = choice.toJson();
             o["closeout"] = closeoutPayload(child);
             return jsonResponse(200, o);
         }

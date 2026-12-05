@@ -9,6 +9,7 @@ import harness.rt;
 import harness.server;
 import harness.session;
 import harness.store;
+import harness.styleprofile;
 
 import std.array : split;
 import std.conv : to;
@@ -95,19 +96,24 @@ int cmdInit(string[] args)
 
 int cmdSpawn(string[] args)
 {
-    string chatRoot, parent, type, title, topic, reason;
+    string chatRoot, parent, type, title, topic, reason, model, styleMode;
     bool disambiguation;
     getopt(args, "parent", &parent, "type", &type, "title", &title, "topic", &topic, "reason", &reason,
-        "disambiguation", &disambiguation);
+        "disambiguation", &disambiguation, "model", &model, "style", &styleMode);
     if (args.length < 2 || !parent.length || !type.length)
         return 1;
     chatRoot = args[1];
     ChatStore store = { root: chatRoot };
     auto child = store.spawn(parent, parseNodeType(type), title, topic, reason, disambiguation);
+    auto choice = applyStyle(store, child, model, styleMode);
     JSONValue o = JSONValue.emptyObject;
     o["id"] = JSONValue(child.id);
     o["type"] = JSONValue(cast(string) child.type);
     o["address"] = JSONValue(child.address);
+    o["styleMode"] = JSONValue(choice.mode);
+    o["stylePolarity"] = JSONValue(choice.polarity);
+    o["styleProfile"] = JSONValue(choice.profileId);
+    o["brief"] = JSONValue(choice.brief);
     writeln(o.toPrettyString());
     return 0;
 }
@@ -355,7 +361,7 @@ void printUsage()
 
 Commands:
   harness init <chat-root> [--title=...]
-  harness spawn <chat-root> --parent=... --type=task|discussion|disambiguation [--title=...]
+  harness spawn <chat-root> --parent=... --type=task|discussion|disambiguation [--title=...] [--model=...] [--style=...]
   harness message <chat-root> --node=... --text=... [--propose-spawn]
   harness prompt <chat-root> --node=... --text=... [--caller=...]
   harness steer <chat-root> --node=... --text=... [--caller=...]

@@ -2,6 +2,15 @@
 :toc: preamble
 :toclevels: 3
 
+== 2026-12-05
+
+=== Per-model prose on spawn
+
+* Spawn stores `styleProfile`, `styleMode`, and `stylePolarity` on the node and writes a system brief into the child transcript.
+* An explicit `model` replaces the Mixr pick. `styleMode` selects a paragraph. Profile polarity stays.
+* Catalog lookup uses `AGENT_RULES_PATH`, then `CODE_ROOT` or `code`. The binary keeps a fallback copy. Version **0.7.0**.
+* link:changelog-details/2026-12-05 - model-style-on-spawn.adoc[Details]
+
 == 2026-12-01
 
 === Session control for threads and other harnesses

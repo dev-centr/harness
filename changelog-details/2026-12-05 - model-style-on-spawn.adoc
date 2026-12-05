@@ -1,0 +1,11 @@
+= 2026-12-05
+
+== Per-model prose on spawn
+
+`spawn` accepts `model` and `styleMode` on the CLI, on `POST /api/spawn`, on `POST /api/session/spawn`, and on the MCP tool `harness_spawn`.
+
+The node records `styleProfile`, `styleMode`, and `stylePolarity`. The child transcript gets the brief as a system line after the git close-out line. `prompt` echoes the style ids on the turn result.
+
+Mixr may choose the model first. A caller-supplied `model` replaces that choice and is the id the catalog matches. `styleMode` changes the paragraph. The profile polarity stays, so Gemini 4 Neon still follows a prohibition when the caller asks for the summary voice.
+
+The catalog file is `catalogs/model-style-profiles.sdl` in agent-rules. Lookup order is `AGENT_RULES_PATH`, then `CODE_ROOT` or `code`. The executable embeds a fallback copy for a machine without that checkout.

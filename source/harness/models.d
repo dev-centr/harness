@@ -127,6 +127,9 @@ struct NodeRecord
     string createdAt;
     WaitOn[] waitOn;
     GitCloseout gitCloseout = GitCloseout.coordinatorBatch;
+    string styleMode;
+    string stylePolarity;
+    string styleProfile;
 
     JSONValue toJson() const
     {
@@ -169,6 +172,12 @@ struct NodeRecord
             o["waitOn"] = wa;
         }
         o["gitCloseout"] = JSONValue(cast(string) gitCloseout);
+        if (styleMode.length)
+            o["styleMode"] = JSONValue(styleMode);
+        if (stylePolarity.length)
+            o["stylePolarity"] = JSONValue(stylePolarity);
+        if (styleProfile.length)
+            o["styleProfile"] = JSONValue(styleProfile);
         return o;
     }
 
@@ -210,6 +219,12 @@ struct NodeRecord
                 n.waitOn ~= WaitOn(w["node"].str, cast(WaitMode) w["mode"].str);
         if ("gitCloseout" in j)
             n.gitCloseout = cast(GitCloseout) j["gitCloseout"].str;
+        if ("styleMode" in j)
+            n.styleMode = j["styleMode"].str;
+        if ("stylePolarity" in j)
+            n.stylePolarity = j["stylePolarity"].str;
+        if ("styleProfile" in j)
+            n.styleProfile = j["styleProfile"].str;
         return n;
     }
 }
