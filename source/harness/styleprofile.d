@@ -76,7 +76,8 @@ catalog "model-style-profiles" version "1" {
     mode "grok-summary"
     polarity "positive"
     match "grok"
-    note "Earlier Grok ids use the same summary voice."
+    match "cursor-grok"
+    note "Earlier Grok ids use the same summary voice. The Cursor CLI lists some of them as cursor-grok-4.5 and cursor-grok-4.6."
   }
   profile "gemini-4-neon" {
     mode "minimal"
@@ -378,6 +379,9 @@ unittest
     assert(grok.polarity == "positive");
     auto old = resolveStyle(cat, "grok-4", "");
     assert(old.profileId == "grok");
+    auto cursorGrok = resolveStyle(cat, "cursor-grok-4.6-high", "");
+    assert(cursorGrok.profileId == "grok");
+    assert(cursorGrok.mode == "grok-summary");
     auto glm = resolveStyle(cat, "z-ai/glm-5.3", "");
     assert(glm.profileId == "glm");
     auto other = resolveStyle(cat, "mystery-model", "");
@@ -393,5 +397,7 @@ unittest
         assert(fromFile.brief == grok.brief);
         auto fileNeon = resolveStyle(parseCatalog(readText(p)), "gemini-4-neon-xhigh", "");
         assert(fileNeon.brief == neon.brief);
+        auto fileCursorGrok = resolveStyle(parseCatalog(readText(p)), "cursor-grok-4.6-high", "");
+        assert(fileCursorGrok.brief == cursorGrok.brief);
     }
 }

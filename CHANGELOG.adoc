@@ -4,6 +4,10 @@
 
 == 2026-12-05
 
+=== Cursor CLI Grok ids
+
+* The embedded style catalog matches `cursor-grok-*` to the Grok summary voice, in step with the agent-rules catalog. Before, `cursor-grok-4.6-high` fell to the default profile. Version **0.7.1**.
+
 === Per-model prose on spawn
 
 * Spawn stores `styleProfile`, `styleMode`, and `stylePolarity` on the node and writes a system brief into the child transcript.

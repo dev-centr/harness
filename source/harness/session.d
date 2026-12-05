@@ -12,7 +12,7 @@ import std.conv : to;
 import std.json : JSONType, JSONValue, parseJSON;
 import std.string : indexOf, strip;
 
-enum harnessVersion = "0.7.0";
+enum harnessVersion = "0.7.1";
 
 /// A caller may steer its own node and its descendants. A child may prompt its parent.
 /// It may not steer, interrupt, or cancel an ancestor. `ext:` callers are scoped to this graph.
