@@ -48,8 +48,8 @@ void runServer(string chatRoot, string host = "127.0.0.1", ushort port = 8765, P
         ctx.store.setStatus("docs-sync", NodeStatus.running, "Merge docs#3 onto main");
         ctx.store.spawn("coordinator", NodeType.task, "bitwarden-22642", "", "demo seed");
         ctx.store.setStatus("bitwarden-22642", NodeStatus.running, "Retry bitwarden#22642");
-        ctx.store.spawn("coordinator", NodeType.task, "openshellorg-prohelp", "", "demo seed");
-        ctx.store.setStatus("openshellorg-prohelp", NodeStatus.blocked, "CLA blocked on org");
+        ctx.store.spawn("coordinator", NodeType.task, "freecli-prohelp", "", "demo seed");
+        ctx.store.setStatus("freecli-prohelp", NodeStatus.blocked, "CLA blocked on org");
     }
 
     ctx.mixr.policy = policy;
