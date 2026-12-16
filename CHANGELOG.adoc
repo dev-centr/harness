@@ -2,6 +2,13 @@
 :toc: preamble
 :toclevels: 3
 
+== 2026-12-16 (0.7.2)
+
+=== CLI + Skill default, `--version`, and `dub.sdl` fix
+
+* Added `skills/harness/SKILL.md` and positioned one-shot JSON CLI commands + `harness acp` as the primary agent surface ahead of optional legacy `harness mcp`.
+* Added `--version` / `-V` and `--help` / `-h` / `help` handling, fixed `dub.sdl` description wording, and bumped `harnessVersion` to `0.7.2`.
+
 == 2026-12-05
 
 === Cursor CLI Grok ids

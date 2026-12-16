@@ -33,6 +33,16 @@ int main(string[] args)
         return 1;
     }
     auto cmd = args[1];
+    if (cmd == "--version" || cmd == "-V")
+    {
+        writeln("harness ", harnessVersion);
+        return 0;
+    }
+    if (cmd == "--help" || cmd == "-h" || cmd == "help")
+    {
+        printUsage();
+        return 0;
+    }
     args = args[1 .. $];
 
     switch (cmd)

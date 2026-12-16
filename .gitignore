@@ -25,5 +25,7 @@ harness.pdb
 
 !docs/
 !docs/**
+!skills/
+!skills/**
 !changelog-details/
 !changelog-details/**

@@ -1,9 +1,9 @@
 name "harness"
-description "DevCentr Harness harness — actor-model node graph on disk, Mixr routing, desk UI"
+description "DevCentr Harness — actor-model node graph on disk, Mixr routing, desk UI"
 authors "dev-centr"
 copyright "Copyright (c) 2026, dev-centr contributors"
 license "BSL-1.0"
-version "0.7.1"
+version "0.7.2"
 
 dependency "tgc" path="../../dlang-supplemental/tgc"
 libs "advapi32" platform="windows"

@@ -101,9 +101,8 @@ Task nodes spawn with `gitCloseout=coordinator-batch` and a system brief: **comm
 
 ## Architecture
 
-- **Long-lived:** `harness serve` — supervisor, HTTP desk, and the session API under `/api/session/*`.
-- **Adapters:** `harness mcp` (stdio MCP tools) and `harness acp` (Agent Client Protocol v2) call that same session API.
-- **One-shot:** CLI subcommands touch disk directly (git-shaped); no Python, no embedded interpreter per invoke.
+- **Primary agent doors:** one-shot CLI (`init`, `spawn`, `prompt`, `steer`, `peek`, `wait`, `approve`, `complete` returning JSON) + [`skills/harness/SKILL.md`](skills/harness/SKILL.md), and `harness acp` (Agent Client Protocol v2) calling `/api/session/*` on `harness serve`.
+- **Legacy MCP fallback:** `harness mcp` (stdio) stays available only for shell-less MCP callers; local shell harnesses should use the CLI + Skill directly to avoid schema/daemon overhead.
 - **tgc:** per-thread heaps; collections do not stop-the-world sibling threads — fits actor swarms + `@nogc` workers.
 - **Discovery vs routing:** [Open Provider Registry / UniProvider](https://github.com/dev-centr/uniprovider) finds endpoints; **Mixr** chooses models. Prefer OPR manifests over hard-coding a single local runner brand.
 
