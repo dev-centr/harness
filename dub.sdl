@@ -6,6 +6,7 @@ license "BSL-1.0"
 version "0.7.2"
 
 dependency "tgc" path="../../dlang-supplemental/tgc"
+dependency "protorpc" version="~>0.1.1"
 libs "advapi32" platform="windows"
 
 configuration "application" {
@@ -13,6 +14,14 @@ configuration "application" {
     mainSourceFile "source/harness/app.d"
     sourcePaths "source"
     versions "Tgc_default"
+}
+
+configuration "minimal" {
+    targetType "executable"
+    mainSourceFile "source/harness/app.d"
+    sourcePaths "source"
+    versions "Tgc_default" "ProtorpcNoNetwork"
+    subConfiguration "protorpc" "minimal"
 }
 
 configuration "unittest" {

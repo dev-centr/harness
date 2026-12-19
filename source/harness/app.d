@@ -5,7 +5,9 @@ import harness.mcp;
 import harness.mixr;
 import harness.models;
 import harness.pathcheck;
+import harness.protorpc_service;
 import harness.rt;
+import protorpc.router : connect;
 import harness.server;
 import harness.session;
 import harness.store;
@@ -81,6 +83,10 @@ int main(string[] args)
         return cmdMcp(args);
     case "acp":
         return cmdAcp(args);
+    case "rpc-serve":
+        return cmdRpcServe(args);
+    case "rpc-call":
+        return cmdRpcCall(args);
     default:
         printUsage();
         return 1;
@@ -365,6 +371,119 @@ int cmdAcp(string[] args)
     return 0;
 }
 
+int cmdRpcServe(string[] args)
+{
+    string listen;
+    getopt(args, "listen", &listen);
+    if (args.length < 2 || !listen.length)
+    {
+        stderr.writeln("Usage: harness rpc-serve <chat-root> --listen=<pipe://|unix://|tcp://|grpc://>");
+        return 1;
+    }
+    return serveHarnessRpc(args[1], listen);
+}
+
+int cmdRpcCall(string[] args)
+{
+    string endpoint, method = "health", parent, node, type, title, topic, reason, status, summary, role = "user", text;
+    bool includeHidden, disambiguation;
+    getopt(args,
+        "endpoint", &endpoint,
+        "method", &method,
+        "include-hidden", &includeHidden,
+        "parent", &parent,
+        "node", &node,
+        "type", &type,
+        "title", &title,
+        "topic", &topic,
+        "reason", &reason,
+        "disambiguation", &disambiguation,
+        "status", &status,
+        "summary", &summary,
+        "role", &role,
+        "text", &text);
+    if (!endpoint.length)
+    {
+        stderr.writeln("Usage: harness rpc-call --endpoint=<auto://|pipe://|unix://|tcp://|grpc://> --method=health|graph|spawn|status|message [...]");
+        return 1;
+    }
+
+    auto tr = connect(endpoint);
+    scope (exit) tr.close();
+    auto client = new HarnessRpcClient(tr);
+
+    JSONValue nodeToJson(const ref HarnessNodeMsg n)
+    {
+        JSONValue o = JSONValue.emptyObject;
+        o["id"] = JSONValue(n.id);
+        o["type"] = JSONValue(n.type);
+        o["address"] = JSONValue(n.address);
+        o["status"] = JSONValue(n.status);
+        o["summary"] = JSONValue(n.summary);
+        o["spawnedBy"] = JSONValue(n.spawnedBy);
+        o["title"] = JSONValue(n.title);
+        o["topic"] = JSONValue(n.topic);
+        o["mixrModel"] = JSONValue(n.mixrModel);
+        o["hidden"] = JSONValue(n.hidden);
+        o["awaitingUser"] = JSONValue(n.awaitingUser);
+        return o;
+    }
+
+    switch (method)
+    {
+    case "health":
+        HarnessHealthResp resp;
+        auto r = client.health(resp);
+        if (!r.isOk) { stderr.writeln(r.message); return 1; }
+        JSONValue o = JSONValue.emptyObject;
+        o["version"] = JSONValue(resp.version_);
+        o["chatRoot"] = JSONValue(resp.chatRoot);
+        o["nodeCount"] = JSONValue(resp.nodeCount);
+        o["remoteControlEnabled"] = JSONValue(resp.remoteControlEnabled);
+        o["endpoint"] = JSONValue(tr.endpoint());
+        writeln(o.toPrettyString());
+        return 0;
+
+    case "graph":
+        HarnessGraphResp resp;
+        auto r = client.getGraph(includeHidden, resp);
+        if (!r.isOk) { stderr.writeln(r.message); return 1; }
+        JSONValue arr = JSONValue.emptyArray;
+        foreach (ref n; resp.nodes)
+            arr.array ~= nodeToJson(n);
+        writeln(arr.toPrettyString());
+        return 0;
+
+    case "spawn":
+        HarnessSpawnReq req = HarnessSpawnReq(parent, type, title, topic, reason, disambiguation);
+        HarnessSpawnResp resp;
+        auto r = client.spawn(req, resp);
+        if (!r.isOk) { stderr.writeln(r.message); return 1; }
+        writeln(nodeToJson(resp.node).toPrettyString());
+        return 0;
+
+    case "status":
+        HarnessSetStatusResp resp;
+        auto r = client.setStatus(node, status, summary, resp);
+        if (!r.isOk) { stderr.writeln(r.message); return 1; }
+        writeln(nodeToJson(resp.node).toPrettyString());
+        return 0;
+
+    case "message":
+        HarnessAppendMessageResp resp;
+        auto r = client.appendMessage(node, role, text, resp);
+        if (!r.isOk) { stderr.writeln(r.message); return 1; }
+        JSONValue o = JSONValue.emptyObject;
+        o["line"] = JSONValue(resp.lineNumber);
+        writeln(o.toPrettyString());
+        return 0;
+
+    default:
+        stderr.writeln("Unknown RPC method: ", method);
+        return 1;
+    }
+}
+
 void printUsage()
 {
     writeln(`harness — DevCentr actor-model harness (D + tgc)
@@ -384,6 +503,8 @@ Commands:
   harness status <chat-root> --node=... --status=running|done|...
   harness graph <chat-root>
   harness serve <chat-root> [--port=8765] [--policy=balanced]
+  harness rpc-serve <chat-root> --listen=<pipe://...|unix://...|tcp://...|grpc://...>
+  harness rpc-call --endpoint=<auto://...|pipe://...|unix://...|tcp://...|grpc://...> --method=health|graph|spawn|status|message [...]
   harness route <chat-root> --node=... [--hint=...]
   harness mcp <chat-root>
   harness acp <chat-root>
