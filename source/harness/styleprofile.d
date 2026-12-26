@@ -137,8 +137,6 @@ string[] catalogCandidates()
         paths ~= buildPath(rules, "catalogs", "model-style-profiles.sdl");
     if (auto root = environment.get("CODE_ROOT"))
         paths ~= buildPath(root, "github.com", "dev-centr", "agent-rules", "catalogs", "model-style-profiles.sdl");
-    if (auto root = environment.get("code"))
-        paths ~= buildPath(root, "github.com", "dev-centr", "agent-rules", "catalogs", "model-style-profiles.sdl");
     return paths;
 }
 

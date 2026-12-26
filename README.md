@@ -51,7 +51,7 @@ See [CHANGELOG.adoc](CHANGELOG.adoc).
 Requires [DUB](https://dub.pm/) and LDC/DMD. Thread-local GC via dependency on [`dlang-supplemental/tgc`](../../dlang-supplemental/tgc) (`Tgc_default` → `--DRT-gcopt=gc:tgc` embedded in the binary).
 
 ```powershell
-cd $env:code\github.com\dev-centr\harness
+cd $env:CODE_ROOT\github.com\dev-centr\harness
 dub build
 dub test
 ```

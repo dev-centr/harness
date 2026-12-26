@@ -2,6 +2,12 @@
 :toc: preamble
 :toclevels: 3
 
+== 2026-12-25
+
+=== Hive root env is CODE_ROOT only
+
+* Style-catalog lookup and the README build example use `CODE_ROOT` only.
+
 == 2026-12-16 (0.7.2)
 
 === CLI + Skill default, `--version`, and `dub.sdl` fix
