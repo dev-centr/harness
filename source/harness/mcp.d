@@ -87,7 +87,7 @@ private JSONValue toolsList()
         "Spawn a child node. Returns when the graph has accepted the child.",
         `{"type":"object","properties":{"parentId":{"type":"string"},"type":{"type":"string","enum":["task","discussion","disambiguation"]},"title":{"type":"string"},"topic":{"type":"string"},"reason":{"type":"string"},"model":{"type":"string"},"styleMode":{"type":"string"},"caller":{"type":"string"}},"required":["parentId","type"],"additionalProperties":false}`);
     tools.array ~= tool("harness_prompt",
-        "Open a turn on a node and return nodeId and turnId immediately. Does not wait for a model.",
+        "Open a turn on a node and return nodeId, turnId, statusContract, and effectivePrompt immediately. Does not wait for a model.",
         `{"type":"object","properties":{"nodeId":{"type":"string"},"text":{"type":"string"},"idempotencyKey":{"type":"string"},"caller":{"type":"string"}},"required":["nodeId","text"],"additionalProperties":false}`);
     tools.array ~= tool("harness_steer",
         "Append guidance to the node's open turn.",
@@ -105,8 +105,8 @@ private JSONValue toolsList()
         "Approve or deny the pending approval. decision is approve or deny.",
         `{"type":"object","properties":{"nodeId":{"type":"string"},"approvalId":{"type":"string"},"decision":{"type":"string","enum":["approve","deny"]},"caller":{"type":"string"}},"required":["nodeId","decision"],"additionalProperties":false}`);
     tools.array ~= tool("harness_complete",
-        "Mark the open turn done and return the node to idle.",
-        `{"type":"object","properties":{"nodeId":{"type":"string"},"summary":{"type":"string"},"caller":{"type":"string"}},"required":["nodeId"],"additionalProperties":false}`);
+        "Mark the open turn done with an optional canonical turnStatus and/or model replyText (extracting HARNESS_STATUS trailer).",
+        `{"type":"object","properties":{"nodeId":{"type":"string"},"summary":{"type":"string"},"turnStatus":{"type":"string","enum":["needs_followup","needs_clarification","needs_approval","needs_review","in_progress","waiting_external","blocked","deferred","handoff","completed","failed"]},"replyText":{"type":"string"},"caller":{"type":"string"}},"required":["nodeId"],"additionalProperties":false}`);
     JSONValue o = JSONValue.emptyObject;
     o["tools"] = tools;
     return o;
@@ -156,7 +156,8 @@ private JSONValue callTool(ref SessionControl sc, JSONValue params)
             payload = sc.decide(caller, argStr(args, "nodeId"), argStr(args, "approvalId"), decision == "approve");
             break;
         case "harness_complete":
-            payload = sc.complete(caller, argStr(args, "nodeId"), argStr(args, "summary"));
+            payload = sc.complete(caller, argStr(args, "nodeId"), argStr(args, "summary"),
+                argStr(args, "turnStatus"), argStr(args, "replyText"));
             break;
         default:
             return toolError("unknown tool " ~ name);

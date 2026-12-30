@@ -3,6 +3,7 @@ module harness.acp;
 import harness.mcp : idOf, rpcError, rpcResult;
 import harness.rpcframe;
 import harness.session;
+import harness.turnstatus : turnStatusPromptContract;
 
 import std.algorithm : startsWith;
 import std.json : JSONType, JSONValue, parseJSON;
@@ -141,6 +142,7 @@ private JSONValue sessionPrompt(ref SessionControl sc, JSONValue params, ref JSO
     notes ~= update(sessionId, stateRunning());
     JSONValue result = JSONValue.emptyObject;
     result["messageId"] = JSONValue(turnId);
+    result["statusContract"] = JSONValue(turnStatusPromptContract());
     return result;
 }
 

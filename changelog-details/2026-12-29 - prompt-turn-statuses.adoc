@@ -1,0 +1,38 @@
+= 2026-12-29
+
+== Model-returned prompt turn statuses and Desk UI indicators
+
+Harness now asks models to return a canonical thread status after each prompt and renders those statuses across the Desk UI.
+
+== Status repertoire (`TurnStatus`)
+
+* `needs_approval` — Waiting on human sign-off for a plan, destructive action, or gated step.
+* `needs_clarification` — Ambiguous or missing info; posed specific question(s).
+* `blocked` — Hard blocker requiring intervention.
+* `needs_followup` — Answered or progressed; expects the user's next turn.
+* `needs_review` — Deliverable ready for human inspection/verification.
+* `in_progress` — Partial checkpoint; more autonomous steps remain.
+* `waiting_external` — Waiting on CI, sibling node, timer, upstream PR/issue, or external service.
+* `failed` — Unrecoverable error or failed verification.
+* `completed` — Thread goal satisfied and verified.
+* `deferred` — Intentionally parked or snoozed for later.
+* `handoff` — Delegated or branched to a child node, another harness, or human task list.
+
+== Wire format
+
+Models append one final line:
+
+[source,text]
+----
+HARNESS_STATUS: {"status":"<id>","reason":"<short 1-line summary>"}
+----
+
+`extractTurnStatus` scans from the bottom up, tolerates trailing blank lines and standalone code fences around the directive, strips the directive from visible transcript text, and fails open when absent or malformed.
+
+== Surfaces updated
+
+* `source/harness/turnstatus.d` — Catalog, strict parser, prompt contract, envelope builder, and trailer extractor.
+* `source/harness/models.d` / `store.d` — Persists `turnStatus`, `turnStatusReason`, and `turnStatusAt`; auto-extracts on assistant `appendChat`; projects `NodeStatus` and `awaitingUser`.
+* `source/harness/session.d` — `prompt` emits `statusContract` + `effectivePrompt`; `complete` accepts `turnStatus` + `replyText` and closes open turns even when `in_progress`; adds `reportStatus` (`POST /api/session/status`).
+* `source/harness/server.d` / `app.d` / `mcp.d` / `acp.d` / `protorpc_service.d` — Adds `GET /api/statuses`, `harness statuses`, CLI flags (`--turn-status`, `--reply`, `--reason`), MCP `harness_complete` schema, ACP `statusContract`, and ProtoRPC fields.
+* `web/` — Inline SVG icons, semantic badges, clickable status count/filter chips, collapsible legend, inline line status pills, and fork status selector.

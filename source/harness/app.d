@@ -13,6 +13,7 @@ import harness.session;
 import harness.skillrouter;
 import harness.store;
 import harness.styleprofile;
+import harness.turnstatus;
 
 import std.array : split;
 import std.conv : to;
@@ -58,6 +59,8 @@ int main(string[] args)
         return cmdMessage(args);
     case "status":
         return cmdStatus(args);
+    case "statuses":
+        return cmdStatuses(args);
     case "graph":
         return cmdGraph(args);
     case "serve":
@@ -139,14 +142,29 @@ int cmdSpawn(string[] args)
 
 int cmdMessage(string[] args)
 {
-    string chatRoot, node, role = "user", text;
+    string chatRoot, node, role = "user", text, turnStatusStr, reason;
     bool proposeSpawn;
-    getopt(args, "node", &node, "role", &role, "text", &text, "propose-spawn", &proposeSpawn);
+    getopt(args, "node", &node, "role", &role, "text", &text, "propose-spawn", &proposeSpawn,
+        "turn-status", &turnStatusStr, "reason", &reason);
     if (args.length < 2 || !node.length || !text.length)
         return 1;
     chatRoot = args[1];
     ChatStore store = { root: chatRoot };
-    auto lineNo = store.appendChat(node, ChatLine(role, text, cast(int) text.split.length));
+    ChatLine line = ChatLine(role, text, cast(int) text.split.length);
+    if (turnStatusStr.length)
+    {
+        TurnStatus ts;
+        if (!tryParseTurnStatus(turnStatusStr, ts))
+        {
+            stderr.writeln("bad_request: invalid turnStatus: ", turnStatusStr);
+            return 1;
+        }
+        line.turnStatus = ts;
+    }
+    if (reason.length)
+        line.turnStatusReason = reason;
+    auto lineNo = store.appendChat(node, line);
+    auto updated = store.loadNode(node);
     if (role == "user" && proposeSpawn)
     {
         NodeRecord spawned;
@@ -161,24 +179,57 @@ int cmdMessage(string[] args)
     }
     JSONValue o = JSONValue.emptyObject;
     o["line"] = JSONValue(lineNo);
+    if (updated.turnStatus != TurnStatus.none)
+    {
+        o["turnStatus"] = JSONValue(cast(string) updated.turnStatus);
+        o["turnStatusReason"] = JSONValue(updated.turnStatusReason);
+    }
     writeln(o.toPrettyString());
     return 0;
 }
 
 int cmdStatus(string[] args)
 {
-    string chatRoot, node, status, summary;
-    getopt(args, "node", &node, "status", &status, "summary", &summary);
-    if (args.length < 2 || !node.length || !status.length)
+    string chatRoot, node, status, summary, turnStatusStr, reason;
+    getopt(args, "node", &node, "status", &status, "summary", &summary,
+        "turn-status", &turnStatusStr, "reason", &reason);
+    if (args.length < 2 || !node.length || (!status.length && !turnStatusStr.length))
         return 1;
     chatRoot = args[1];
     ChatStore store = { root: chatRoot };
-    auto n = store.setStatus(node, parseNodeStatus(status), summary);
+    NodeRecord n;
+    if (turnStatusStr.length)
+    {
+        TurnStatus ts;
+        if (!tryParseTurnStatus(turnStatusStr, ts))
+        {
+            stderr.writeln("bad_request: invalid turnStatus: ", turnStatusStr);
+            return 1;
+        }
+        n = store.setTurnStatus(node, ts, reason.length ? reason : summary);
+    }
+    else
+    {
+        n = store.setStatus(node, parseNodeStatus(status), summary);
+    }
     JSONValue o = JSONValue.emptyObject;
     o["id"] = JSONValue(n.id);
     o["status"] = JSONValue(cast(string) n.status);
     o["summary"] = JSONValue(n.summary);
+    if (n.turnStatus != TurnStatus.none)
+    {
+        o["turnStatus"] = JSONValue(cast(string) n.turnStatus);
+        o["turnStatusReason"] = JSONValue(n.turnStatusReason);
+        o["awaitingUser"] = JSONValue(n.awaitingUser);
+    }
     writeln(o.toPrettyString());
+    return 0;
+}
+
+int cmdStatuses(string[] args)
+{
+    cast(void) args;
+    writeln(turnStatusCatalogPayload().toPrettyString());
     return 0;
 }
 
@@ -303,13 +354,14 @@ int cmdCancel(string[] args)
 
 int cmdComplete(string[] args)
 {
-    string node, caller, summary;
-    getopt(args, "node", &node, "caller", &caller, "summary", &summary);
+    string node, caller, summary, turnStatusStr, reply;
+    getopt(args, "node", &node, "caller", &caller, "summary", &summary,
+        "turn-status", &turnStatusStr, "reply", &reply);
     if (args.length < 2 || !node.length)
         return 1;
     auto sc = openControl(args);
     try
-        return writeSession(sc.complete(caller, node, summary));
+        return writeSession(sc.complete(caller, node, summary, turnStatusStr, reply));
     catch (SessionError e)
         return failSession(e);
 }
@@ -388,7 +440,7 @@ int cmdRpcServe(string[] args)
 
 int cmdRpcCall(string[] args)
 {
-    string endpoint, method = "health", parent, node, type, title, topic, reason, status, summary, role = "user", text;
+    string endpoint, method = "health", parent, node, type, title, topic, reason, status, turnStatusStr, summary, role = "user", text;
     bool includeHidden, disambiguation;
     getopt(args,
         "endpoint", &endpoint,
@@ -402,6 +454,7 @@ int cmdRpcCall(string[] args)
         "reason", &reason,
         "disambiguation", &disambiguation,
         "status", &status,
+        "turn-status", &turnStatusStr,
         "summary", &summary,
         "role", &role,
         "text", &text);
@@ -429,6 +482,10 @@ int cmdRpcCall(string[] args)
         o["mixrModel"] = JSONValue(n.mixrModel);
         o["hidden"] = JSONValue(n.hidden);
         o["awaitingUser"] = JSONValue(n.awaitingUser);
+        if (n.turnStatus.length)
+            o["turnStatus"] = JSONValue(n.turnStatus);
+        if (n.turnStatusReason.length)
+            o["turnStatusReason"] = JSONValue(n.turnStatusReason);
         return o;
     }
 
@@ -467,7 +524,7 @@ int cmdRpcCall(string[] args)
 
     case "status":
         HarnessSetStatusResp resp;
-        auto r = client.setStatus(node, status, summary, resp);
+        auto r = client.setStatus(node, status, summary, resp, turnStatusStr);
         if (!r.isOk) { stderr.writeln(r.message); return 1; }
         writeln(nodeToJson(resp.node).toPrettyString());
         return 0;
@@ -591,16 +648,17 @@ void printUsage()
 Commands:
   harness init <chat-root> [--title=...]
   harness spawn <chat-root> --parent=... --type=task|discussion|disambiguation [--title=...] [--model=...] [--style=...]
-  harness message <chat-root> --node=... --text=... [--propose-spawn]
+  harness message <chat-root> --node=... --text=... [--role=...] [--turn-status=...] [--reason=...] [--propose-spawn]
   harness prompt <chat-root> --node=... --text=... [--caller=...]
   harness steer <chat-root> --node=... --text=... [--caller=...]
   harness interrupt <chat-root> --node=... [--caller=...]
   harness cancel <chat-root> --node=... [--caller=...]
-  harness complete <chat-root> --node=... [--summary=...] [--caller=...]
+  harness complete <chat-root> --node=... [--summary=...] [--turn-status=...] [--reply=...] [--caller=...]
   harness peek <chat-root> --node=... [--limit=8] [--caller=...]
   harness wait <chat-root> --target=... [--node=...] [--mode=warn|enforce] [--caller=...]
   harness approve <chat-root> --node=... --decision=approve|deny [--approval=...] [--caller=...]
-  harness status <chat-root> --node=... --status=running|done|...
+  harness status <chat-root> --node=... [--status=running|done|...] [--turn-status=needs_followup|completed|...] [--reason=...] [--summary=...]
+  harness statuses
   harness graph <chat-root>
   harness serve <chat-root> [--port=8765] [--policy=balanced]
   harness rpc-serve <chat-root> --listen=<pipe://...|unix://...|tcp://...|grpc://...>

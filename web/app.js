@@ -14,6 +14,7 @@ let forkNodeId = null;
 let viewMode = 'linear';
 let graphData = { nodes: [], graph: { root: 'coordinator' } };
 let temporalAt = null;
+let activeStatusFilter = null;
 
 const $ = (id) => document.getElementById(id);
 
@@ -23,6 +24,81 @@ const STATUS_STRIP = {
   grid: 'Grid — spatial task tiles; discussion stays visible.',
   tree: 'Tree — spawn/dependency canvas; click node to fork.',
 };
+
+const TRIAGE_ORDER = [
+  'needs_approval',
+  'needs_clarification',
+  'blocked',
+  'needs_followup',
+  'needs_review',
+  'in_progress',
+  'waiting_external',
+  'failed',
+  'completed',
+  'deferred',
+  'handoff',
+];
+
+const STATUS_ICONS = {
+  reply:
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 4L2.5 8l4 4"/><path d="M2.5 8h6.5a4 4 0 0 1 4 4v.5"/></svg>',
+  question:
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M6.2 6.3a2 2 0 1 1 2.9 1.8c-.7.4-1.1.8-1.1 1.6"/><circle cx="8" cy="11.7" r="0.5" fill="currentColor" stroke="none"/></svg>',
+  shield:
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2l5 2v4c0 3.2-2.1 5.4-5 6.3-2.9-.9-5-3.1-5-6.3V4l5-2z"/><path d="M8 5.5v3"/><circle cx="8" cy="10.7" r="0.5" fill="currentColor" stroke="none"/></svg>',
+  eye:
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M1.5 8s2.5-4.5 6.5-4.5S14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/></svg>',
+  spinner:
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.5" opacity="0.25"/><path d="M8 2.5a5.5 5.5 0 0 1 5.5 5.5"/></svg>',
+  hourglass:
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 2.5h7"/><path d="M4.5 13.5h7"/><path d="M5 2.5c0 3 3 3.5 3 5.5s-3 2.5-3 5.5"/><path d="M11 2.5c0 3-3 3.5-3 5.5s3 2.5 3 5.5"/></svg>',
+  ban:
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.8"/><path d="M4 12L12 4"/></svg>',
+  pause:
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3.5" width="2.8" height="9" rx="0.8"/><rect x="9.2" y="3.5" width="2.8" height="9" rx="0.8"/></svg>',
+  handoff:
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10V5.5a2 2 0 0 1 2-2h7.5"/><path d="M9.5 1.5L13 4.5l-3.5 3"/><path d="M3 12.5h6"/></svg>',
+  check:
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.8"/><path d="M5.4 8.2l1.8 1.8 3.4-3.7"/></svg>',
+  x:
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.8"/><path d="M5.8 5.8l4.4 4.4"/><path d="M10.2 5.8l-4.4 4.4"/></svg>',
+  dot:
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="3.2" fill="currentColor" opacity="0.7"/></svg>',
+};
+
+const BUILTIN_TURN_STATUSES = [
+  { id: 'needs_approval', label: 'Needs approval', description: 'Plan, destructive action, or gated step ready; waiting on human sign-off.', category: 'attention', icon: 'shield', color: '#f5b841' },
+  { id: 'needs_clarification', label: 'Needs clarification', description: 'Ambiguous or missing info; posed specific question(s) before proceeding.', category: 'attention', icon: 'question', color: '#7dd3fc' },
+  { id: 'blocked', label: 'Blocked', description: 'Hard blocker (missing creds, env error, CLA/permissions, conflict) needing intervention.', category: 'attention', icon: 'ban', color: '#e87a7a' },
+  { id: 'needs_followup', label: 'Needs follow-up', description: "Answered or progressed; expects user's next turn or follow-up.", category: 'attention', icon: 'reply', color: '#6eb5ff' },
+  { id: 'needs_review', label: 'Ready for review', description: 'Deliverable ready for human inspection/verification before closing thread.', category: 'attention', icon: 'eye', color: '#b794f6' },
+  { id: 'in_progress', label: 'In progress', description: 'Partial checkpoint; more autonomous steps remain on this thread.', category: 'active', icon: 'spinner', color: '#e8a54b' },
+  { id: 'waiting_external', label: 'Waiting (external)', description: 'Waiting on CI, sibling node, timer, upstream PR/issue, or external service.', category: 'waiting', icon: 'hourglass', color: '#5cc8d7' },
+  { id: 'failed', label: 'Failed', description: 'Unrecoverable error or failed verification that could not be self-repaired.', category: 'terminal', icon: 'x', color: '#e05a5a' },
+  { id: 'completed', label: 'Completed', description: 'Thread goal fully satisfied and verified; no further turns needed.', category: 'terminal', icon: 'check', color: '#5ecf9a' },
+  { id: 'deferred', label: 'Deferred', description: 'Intentionally parked or snoozed for later; not complete, not urgent.', category: 'parked', icon: 'pause', color: '#9aa3ad' },
+  { id: 'handoff', label: 'Handed off', description: 'Delegated or branched to a child node, another harness, or human task list.', category: 'parked', icon: 'handoff', color: '#6cd4b8' },
+];
+
+let turnStatusList = [...BUILTIN_TURN_STATUSES];
+let statusWireFormat = 'HARNESS_STATUS: {"status":"<id>","reason":"<short 1-line summary>"}';
+
+const NODE_STATUS_FALLBACKS = {
+  awaiting_user: { id: 'awaiting_user', label: 'Needs you', description: 'Waiting on user input.', category: 'attention', icon: 'reply', color: '#6eb5ff' },
+  running: { id: 'running', label: 'Working', description: 'Node is actively running.', category: 'active', icon: 'spinner', color: '#e8a54b' },
+  done: { id: 'done', label: 'Completed', description: 'Node finished.', category: 'terminal', icon: 'check', color: '#5ecf9a' },
+  blocked: { id: 'blocked', label: 'Blocked', description: 'Node is blocked.', category: 'attention', icon: 'ban', color: '#e87a7a' },
+  failed: { id: 'failed', label: 'Failed', description: 'Node failed.', category: 'terminal', icon: 'x', color: '#e05a5a' },
+  idle: { id: 'idle', label: 'Idle', description: 'No active turn.', category: 'parked', icon: 'dot', color: '#9aa3ad' },
+};
+
+const STATUS_META = {};
+function rebuildStatusMeta(list) {
+  Object.keys(STATUS_META).forEach((k) => delete STATUS_META[k]);
+  Object.entries(NODE_STATUS_FALLBACKS).forEach(([k, v]) => { STATUS_META[k] = v; });
+  list.forEach((s) => { STATUS_META[s.id] = s; });
+}
+rebuildStatusMeta(turnStatusList);
 
 async function api(path, opts = {}) {
   const res = await fetch(path, {
@@ -39,16 +115,131 @@ function esc(s) {
     .replace(/>/g, '&gt;');
 }
 
-function statusLabel(s) {
-  const map = {
-    awaiting_user: 'Needs you',
-    running: 'Working',
-    done: 'Completed',
-    blocked: 'Blocked',
-    failed: 'Failed',
-    idle: 'Idle',
+function effectiveStatus(node) {
+  if (!node) return 'idle';
+  return node.turnStatus || node.status || 'idle';
+}
+
+function statusInfo(key) {
+  const k = key || 'idle';
+  return STATUS_META[k] || {
+    id: k,
+    label: k.charAt(0).toUpperCase() + k.slice(1).replace(/_/g, ' '),
+    description: '',
+    category: 'parked',
+    icon: 'dot',
+    color: '#9aa3ad',
   };
-  return map[s] || ((s || 'idle').charAt(0).toUpperCase() + (s || 'idle').slice(1));
+}
+
+function statusLabel(s) {
+  return statusInfo(s).label;
+}
+
+function statusIconHtml(key, { title = '', ariaLabel = '' } = {}) {
+  const info = statusInfo(key);
+  const svg = STATUS_ICONS[info.icon] || STATUS_ICONS.dot;
+  const tip = title || info.label;
+  const aria = ariaLabel ? ` role="img" aria-label="${esc(ariaLabel)}"` : ' aria-hidden="true"';
+  return `<span class="status-icon status-is-${esc(info.id)} icon-${esc(info.icon)}" data-category="${esc(info.category)}" style="--status-color:${esc(info.color)}" title="${esc(tip)}"${aria}>${svg}</span>`;
+}
+
+function statusBadgeHtml(key, reason = '') {
+  const info = statusInfo(key);
+  const tip = reason ? `${info.label} — ${reason}` : (info.description || info.label);
+  return `<span class="status-badge status-is-${esc(info.id)}" data-category="${esc(info.category)}" style="--status-color:${esc(info.color)}" title="${esc(tip)}">${statusIconHtml(info.id, { title: tip })}<span class="status-badge-label">${esc(info.label)}</span></span>`;
+}
+
+function lineStatusPillHtml(line) {
+  if (!line || !line.turn_status) return '';
+  const info = statusInfo(line.turn_status);
+  const reason = line.turn_status_reason ? ` <span class="line-status-reason">— ${esc(line.turn_status_reason)}</span>` : '';
+  return `<div class="line-status-pill status-is-${esc(info.id)}" data-category="${esc(info.category)}" style="--status-color:${esc(info.color)}">${statusIconHtml(info.id, { title: info.label })}<span>${esc(info.label)}</span>${reason}</div>`;
+}
+
+function renderStatusLegend() {
+  const grid = $('status-legend-grid');
+  if (grid) {
+    grid.innerHTML = turnStatusList
+      .map(
+        (s) => `<div class="status-legend-item" data-category="${esc(s.category)}" style="--status-color:${esc(s.color)}">
+          <div class="status-legend-item-head">
+            ${statusIconHtml(s.id, { ariaLabel: s.label })}
+            <strong class="status-legend-label">${esc(s.label)}</strong>
+            <span class="status-category-pill">${esc(s.category)}</span>
+          </div>
+          <code class="status-legend-id">${esc(s.id)}</code>
+          <p class="status-legend-desc">${esc(s.description)}</p>
+        </div>`,
+      )
+      .join('');
+  }
+  const wire = $('status-legend-wire');
+  if (wire) wire.textContent = statusWireFormat;
+
+  const sel = $('fork-status-select');
+  if (sel) {
+    const current = sel.value;
+    sel.innerHTML =
+      '<option value="">Set status…</option>' +
+      turnStatusList
+        .map((s) => `<option value="${esc(s.id)}">${esc(s.label)} (${esc(s.id)})</option>`)
+        .join('');
+    if (current) sel.value = current;
+  }
+}
+
+function renderStatusSummary(nodes) {
+  const box = $('status-summary');
+  if (!box) return;
+  const visible = (nodes || []).filter((n) => !n.hidden);
+  const counts = {};
+  visible.forEach((n) => {
+    const k = effectiveStatus(n);
+    counts[k] = (counts[k] || 0) + 1;
+  });
+
+  const keys = Object.keys(counts).sort((a, b) => {
+    const ia = TRIAGE_ORDER.indexOf(a);
+    const ib = TRIAGE_ORDER.indexOf(b);
+    const ra = ia === -1 ? 99 : ia;
+    const rb = ib === -1 ? 99 : ib;
+    return ra - rb || a.localeCompare(b);
+  });
+
+  box.innerHTML = keys
+    .map((k) => {
+      const info = statusInfo(k);
+      const isActive = activeStatusFilter === k;
+      return `<button type="button" class="status-chip status-is-${esc(info.id)}${isActive ? ' is-active' : ''}"
+        data-status="${esc(k)}" data-category="${esc(info.category)}" style="--status-color:${esc(info.color)}"
+        aria-pressed="${isActive ? 'true' : 'false'}"
+        title="${esc(isActive ? `Clear filter: ${info.label}` : `Filter by ${info.label}`)}">
+        ${statusIconHtml(info.id, { title: info.label })}
+        <span class="status-chip-count">${counts[k]}</span>
+      </button>`;
+    })
+    .join('');
+
+  box.querySelectorAll('.status-chip').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const key = btn.dataset.status;
+      activeStatusFilter = activeStatusFilter === key ? null : key;
+      renderStatusSummary(graphData.nodes);
+      renderDiscussionNav(graphData.nodes);
+      renderWorkers(graphData.nodes);
+      if (viewMode === 'tree') renderTree(graphData.nodes);
+    });
+  });
+}
+
+function isFilteredOut(node) {
+  if (!activeStatusFilter) return false;
+  return effectiveStatus(node) !== activeStatusFilter;
+}
+
+function chatLineHtml(l) {
+  return `<li class="is-${esc(l.role)}"><span class="line-text">${esc(l.text)}</span>${lineStatusPillHtml(l)}</li>`;
 }
 
 /** Discussion cadence lines only — hide system/worker scrap from main panel. */
@@ -88,16 +279,22 @@ function renderDiscussionNav(nodes) {
   const list = $('discussion-list');
   const items = discussionNodes(nodes);
   list.innerHTML = items
-    .map(
-      (n) => `<li>
-        <button type="button" class="discussion-item${selectedDiscussionId === n.id ? ' is-active' : ''}"
-          data-id="${esc(n.id)}">
+    .map((n) => {
+      const st = effectiveStatus(n);
+      const info = statusInfo(st);
+      const tip = n.turnStatusReason ? `${info.label} — ${n.turnStatusReason}` : info.label;
+      const attn = info.category === 'attention' ? ' is-attention' : '';
+      const dim = isFilteredOut(n) ? ' is-filtered-out' : '';
+      return `<li>
+        <button type="button" class="discussion-item${selectedDiscussionId === n.id ? ' is-active' : ''}${attn}${dim}"
+          data-id="${esc(n.id)}" data-turn-status="${esc(st)}" data-status-category="${esc(info.category)}"
+          style="--status-color:${esc(info.color)}">
           <span class="type-badge type-${esc(n.type)}">${esc(n.type)}</span>
           <span class="discussion-item-title">${esc(n.title || n.id)}</span>
-          <span class="status-dot status-${esc(n.status)}" title="${esc(statusLabel(n.status))}"></span>
+          ${statusIconHtml(st, { title: tip, ariaLabel: tip })}
         </button>
-      </li>`,
-    )
+      </li>`;
+    })
     .join('');
 
   list.querySelectorAll('.discussion-item').forEach((btn) => {
@@ -114,14 +311,16 @@ async function loadDiscussionChat(nodeId) {
   selectedDiscussionId = nodeId;
   if (!node) return;
 
+  const st = effectiveStatus(node);
+  const reason = node.turnStatusReason ? ` <span class="chat-status-reason" title="${esc(node.turnStatusReason)}">${esc(node.turnStatusReason)}</span>` : '';
   $('chat-title').textContent = node.title || node.id;
-  $('thread-meta').textContent = `${node.type} · ${statusLabel(node.status)}`;
+  $('thread-meta').innerHTML = `<span class="chat-type-label">${esc(node.type)}</span> ${statusBadgeHtml(st, node.turnStatusReason)}${reason}`;
   $('main-input').placeholder = `Message ${node.title || node.id}…`;
 
   const { lines } = await api(`/api/nodes/${nodeId}/chat`);
   $('main-lines').innerHTML = (lines || [])
     .filter(isDiscussionLine)
-    .map((l) => `<li class="is-${esc(l.role)}">${esc(l.text)}</li>`)
+    .map(chatLineHtml)
     .join('');
 
   renderDiscussionNav(graphData.nodes);
@@ -129,14 +328,18 @@ async function loadDiscussionChat(nodeId) {
 
 function taskCardHtml(t, opacities = {}) {
   const op = opacities[t.id] ?? 1;
-  return `<button type="button" class="task-card status-${esc(t.status)}${forkNodeId === t.id ? ' is-selected' : ''}"
-    data-id="${esc(t.id)}" style="opacity:${op}" role="listitem">
+  const st = effectiveStatus(t);
+  const info = statusInfo(st);
+  const dim = isFilteredOut(t) ? ' is-filtered-out' : '';
+  const summaryText = t.turnStatusReason || t.summary || '';
+  return `<button type="button" class="task-card status-${esc(t.status)}${forkNodeId === t.id ? ' is-selected' : ''}${dim}"
+    data-id="${esc(t.id)}" data-turn-status="${esc(st)}" data-status-category="${esc(info.category)}"
+    style="opacity:${isFilteredOut(t) ? Math.min(op, 0.28) : op};--status-color:${esc(info.color)}" role="listitem">
     <span class="task-title">${esc(t.title || t.id)}</span>
-    <span class="task-summary">${esc(t.summary || '')}</span>
+    <span class="task-summary">${esc(summaryText)}</span>
     <span class="task-foot">
-      <span class="status-dot status-${esc(t.status)}" aria-hidden="true"></span>
-      <span>${esc(statusLabel(t.status))}</span>
-      ${t.mixrModel ? `<span title="${esc(t.mixrReason || '')}">· ${esc(t.mixrModel.split('/').pop())}</span>` : ''}
+      ${statusBadgeHtml(st, t.turnStatusReason)}
+      ${t.mixrModel ? `<span class="task-model" title="${esc(t.mixrReason || '')}">· ${esc(t.mixrModel.split('/').pop())}</span>` : ''}
     </span>
   </button>`;
 }
@@ -187,11 +390,17 @@ function renderTree(nodes) {
       const cells = col
         .map((id) => {
           const n = byId[id];
-          return `<div class="tree-cell" data-id="${esc(id)}">
-            <button type="button" class="tree-node${forkNodeId === id ? ' is-selected' : ''}" data-id="${esc(id)}">
+          const st = effectiveStatus(n);
+          const info = statusInfo(st);
+          const tip = n.turnStatusReason ? `${info.label} — ${n.turnStatusReason}` : info.label;
+          const dim = isFilteredOut(n) ? ' is-filtered-out' : '';
+          return `<div class="tree-cell${dim}" data-id="${esc(id)}">
+            <button type="button" class="tree-node${forkNodeId === id ? ' is-selected' : ''}"
+              data-id="${esc(id)}" data-turn-status="${esc(st)}" data-status-category="${esc(info.category)}"
+              style="--status-color:${esc(info.color)}">
               <span class="type-badge type-${esc(n.type)}">${esc(n.type)}</span>
               <span class="tree-node-title">${esc(n.title || n.id)}</span>
-              <span class="status-dot status-${esc(n.status)}" title="${esc(statusLabel(n.status))}"></span>
+              ${statusIconHtml(st, { title: tip, ariaLabel: tip })}
             </button>
             <button type="button" class="tree-spawn" data-parent="${esc(id)}" title="Spawn child">+</button>
           </div>`;
@@ -280,17 +489,34 @@ async function openFork(nodeId) {
   const node = graphData.nodes.find((n) => n.id === nodeId);
   if (!node) return;
 
+  const st = effectiveStatus(node);
+  const reason = node.turnStatusReason ? ` · ${esc(node.turnStatusReason)}` : '';
   $('fork-panel').classList.remove('is-hidden');
   $('fork-title').textContent = node.title || node.id;
-  $('fork-status').textContent = `${node.type} · ${statusLabel(node.status)} · ${node.mixrModel || 'unrouted'}`;
+  $('fork-status').innerHTML = `<span class="chat-type-label">${esc(node.type)}</span> ${statusBadgeHtml(st, node.turnStatusReason)}${reason} · ${esc(node.mixrModel || 'unrouted')}`;
+
+  const sel = $('fork-status-select');
+  if (sel) sel.value = node.turnStatus || '';
 
   const { lines } = await api(`/api/nodes/${nodeId}/chat`);
-  $('fork-lines').innerHTML = (lines || [])
-    .map((l) => `<li class="is-${esc(l.role)}">${esc(l.text)}</li>`)
-    .join('');
+  $('fork-lines').innerHTML = (lines || []).map(chatLineHtml).join('');
 
   renderWorkers(graphData.nodes);
   if (viewMode === 'tree') renderTree(graphData.nodes);
+}
+
+async function loadStatuses() {
+  try {
+    const data = await api('/api/statuses');
+    if (Array.isArray(data.statuses) && data.statuses.length) {
+      turnStatusList = data.statuses;
+      rebuildStatusMeta(turnStatusList);
+    }
+    if (data.wireFormat) statusWireFormat = data.wireFormat;
+  } catch {
+    // Keep built-in fallback catalog if older server lacks /api/statuses.
+  }
+  renderStatusLegend();
 }
 
 async function loadGraph() {
@@ -300,6 +526,7 @@ async function loadGraph() {
     if (n.opacity != null) op[n.id] = n.opacity;
   });
 
+  renderStatusSummary(graphData.nodes);
   renderDiscussionNav(graphData.nodes);
   await loadDiscussionChat(selectedDiscussionId);
   renderWorkers(graphData.nodes, op);
@@ -363,12 +590,43 @@ $('fork-close').addEventListener('click', () => {
   loadGraph();
 });
 
+$('btn-status-legend')?.addEventListener('click', () => {
+  const legend = $('status-legend');
+  const btn = $('btn-status-legend');
+  if (!legend || !btn) return;
+  const nextHidden = !legend.hidden;
+  legend.hidden = nextHidden;
+  btn.setAttribute('aria-expanded', nextHidden ? 'false' : 'true');
+  btn.classList.toggle('is-active', !nextHidden);
+});
+
+$('fork-status-select')?.addEventListener('change', async (e) => {
+  const turnStatus = e.target.value;
+  if (!forkNodeId || !turnStatus) return;
+  const info = statusInfo(turnStatus);
+  await api('/api/status', {
+    method: 'POST',
+    body: JSON.stringify({
+      nodeId: forkNodeId,
+      turnStatus,
+      reason: `User set status to ${info.label}`,
+    }),
+  });
+  await loadGraph();
+  await openFork(forkNodeId);
+});
+
 $('btn-mark-complete').addEventListener('click', async () => {
   if (!forkNodeId) return;
   await api('/api/status', {
     method: 'POST',
-    body: JSON.stringify({ nodeId: forkNodeId, status: 'done', summary: 'User marked completed' }),
+    body: JSON.stringify({
+      nodeId: forkNodeId,
+      turnStatus: 'completed',
+      reason: 'User marked completed',
+    }),
   });
+  await loadGraph();
   await openFork(forkNodeId);
 });
 
@@ -540,6 +798,8 @@ $('env-alert-recheck')?.addEventListener('click', async () => {
 });
 
 setViewMode('linear');
+renderStatusLegend();
+loadStatuses();
 loadEnvHealth();
 loadGraph();
 loadTemporal();

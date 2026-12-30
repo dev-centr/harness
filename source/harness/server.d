@@ -9,6 +9,7 @@ import harness.session;
 import harness.store;
 import harness.styleprofile;
 import harness.temporal;
+import harness.turnstatus;
 import harness.waitgraph;
 
 import std.array : split;
@@ -44,12 +45,15 @@ void runServer(string chatRoot, string host = "127.0.0.1", ushort port = 8765, P
 
     if (ctx.store.loadAllNodes().length <= 1)
     {
+        ctx.store.setTurnStatus("coordinator", TurnStatus.needsFollowup, "Ready for next instruction");
+        ctx.store.spawn("coordinator", NodeType.discussion, "release-plan", "release", "demo seed");
+        ctx.store.setTurnStatus("release-plan", TurnStatus.needsFollowup, "Confirm target platforms before tagging");
         ctx.store.spawn("coordinator", NodeType.task, "docs-sync", "", "demo seed");
-        ctx.store.setStatus("docs-sync", NodeStatus.running, "Merge docs#3 onto main");
+        ctx.store.setTurnStatus("docs-sync", TurnStatus.needsReview, "Merge docs#3 onto main — ready to inspect");
         ctx.store.spawn("coordinator", NodeType.task, "bitwarden-22642", "", "demo seed");
-        ctx.store.setStatus("bitwarden-22642", NodeStatus.running, "Retry bitwarden#22642");
+        ctx.store.setTurnStatus("bitwarden-22642", TurnStatus.inProgress, "Retry bitwarden#22642");
         ctx.store.spawn("coordinator", NodeType.task, "freecli-prohelp", "", "demo seed");
-        ctx.store.setStatus("freecli-prohelp", NodeStatus.blocked, "CLA blocked on org");
+        ctx.store.setTurnStatus("freecli-prohelp", TurnStatus.blocked, "CLA blocked on org");
     }
 
     ctx.mixr.policy = policy;
@@ -165,6 +169,10 @@ string handleRequest(ref ServerContext ctx, string req)
         {
             return jsonResponse(200, ctx.pathHealth.toJson());
         }
+        if (path == "/api/statuses")
+        {
+            return jsonResponse(200, turnStatusCatalogPayload());
+        }
         if (path == "/api/health" || path == "/health")
         {
             JSONValue o = JSONValue.emptyObject;
@@ -212,9 +220,27 @@ string handleRequest(ref ServerContext ctx, string req)
             auto event = ChatLine(role, text, cast(int) text.split.length);
             if ("producing_agent" in j) event.producingAgent = ProducingAgent.fromJson(j["producing_agent"]);
             if (path == "/api/edit-event") event.eventKind = "edit";
+            if ("turnStatus" in j && j["turnStatus"].type == JSONType.string && j["turnStatus"].str.length)
+            {
+                TurnStatus ts;
+                if (!tryParseTurnStatus(j["turnStatus"].str, ts))
+                    return errorResponse(400, "invalid turnStatus: " ~ j["turnStatus"].str);
+                event.turnStatus = ts;
+            }
+            if ("turnStatusReason" in j && j["turnStatusReason"].type == JSONType.string)
+                event.turnStatusReason = j["turnStatusReason"].str;
+            else if ("reason" in j && j["reason"].type == JSONType.string)
+                event.turnStatusReason = j["reason"].str;
             auto lineNo = ctx.store.appendChat(nodeId, event);
             JSONValue o = JSONValue.emptyObject;
             o["line"] = JSONValue(lineNo);
+            auto updatedNode = ctx.store.loadNode(nodeId);
+            if (updatedNode.turnStatus != TurnStatus.none)
+            {
+                o["turnStatus"] = JSONValue(cast(string) updatedNode.turnStatus);
+                o["turnStatusReason"] = JSONValue(updatedNode.turnStatusReason);
+                o["node"] = updatedNode.toJson();
+            }
             if (role == "user" && event.eventKind == "message")
             {
                 NodeRecord spawned;
@@ -244,12 +270,26 @@ string handleRequest(ref ServerContext ctx, string req)
             o["route"] = plan.toJson();
             o["style"] = choice.toJson();
             o["closeout"] = closeoutPayload(child);
+            o["statusContract"] = JSONValue(turnStatusPromptContract());
             return jsonResponse(200, o);
         }
         if (path == "/api/status")
         {
-            auto node = ctx.store.setStatus(j["nodeId"].str, parseNodeStatus(j["status"].str),
-                ("summary" in j) ? j["summary"].str : "");
+            auto nodeId = j["nodeId"].str;
+            auto summary = ("summary" in j) ? j["summary"].str : "";
+            auto reason = ("reason" in j && j["reason"].type == JSONType.string) ? j["reason"].str : summary;
+            NodeRecord node;
+            if ("turnStatus" in j && j["turnStatus"].type == JSONType.string && j["turnStatus"].str.length)
+            {
+                TurnStatus ts;
+                if (!tryParseTurnStatus(j["turnStatus"].str, ts))
+                    return errorResponse(400, "invalid turnStatus: " ~ j["turnStatus"].str);
+                node = ctx.store.setTurnStatus(nodeId, ts, reason);
+            }
+            else
+            {
+                node = ctx.store.setStatus(nodeId, parseNodeStatus(j["status"].str), summary);
+            }
             JSONValue o = JSONValue.emptyObject;
             o["node"] = node.toJson();
             return jsonResponse(200, o);
@@ -337,6 +377,7 @@ string handleRequest(ref ServerContext ctx, string req)
             o["mixrModel"] = JSONValue(node.mixrModel);
             o["mixrReason"] = JSONValue(node.mixrReason);
             o["closeout"] = closeoutPayload(node);
+            o["statusContract"] = JSONValue(turnStatusPromptContract());
             return jsonResponse(200, o);
         }
         if (path == "/api/provider/turn")
@@ -352,19 +393,23 @@ string handleRequest(ref ServerContext ctx, string req)
             ctx.store.setStatus(nodeId, NodeStatus.running, "t3 turn");
 
             // Stub assistant until Harness wires live provider completions.
-            // Persists route metadata so t3code can stream a useful reply.
+            // Persists route metadata and exercises HARNESS_STATUS extraction end-to-end.
             import std.format : format;
+            auto statusContract = turnStatusPromptContract();
             auto assistant = format(
-                "Mixr route → **%s** via `%s` (%s).\n\n%s\n\n_Harness received your turn and persisted it on node `%s`. Live model invoke is next; this reply confirms the provider seam._",
+                "Mixr route → **%s** via `%s` (%s).\n\n%s\n\n_Harness received your turn and persisted it on node `%s`. Live model invoke is next; this reply confirms the provider seam._\n\nHARNESS_STATUS: {\"status\":\"needs_followup\",\"reason\":\"Provider seam confirmed; awaiting next turn\"}",
                 plan.model, plan.provider, plan.catalogKey, plan.reason, nodeId);
             ctx.store.appendChat(nodeId, ChatLine("assistant", assistant, cast(int) assistant.split.length));
-            ctx.store.setStatus(nodeId, NodeStatus.idle, "awaiting next turn");
+            node = ctx.store.loadNode(nodeId);
 
             JSONValue o = JSONValue.emptyObject;
             o["sessionId"] = JSONValue(nodeId);
             o["assistantText"] = JSONValue(assistant);
             o["route"] = plan.toJson();
             o["closeout"] = closeoutPayload(node);
+            o["turnStatus"] = JSONValue(cast(string) node.turnStatus);
+            o["turnStatusReason"] = JSONValue(node.turnStatusReason);
+            o["statusContract"] = JSONValue(statusContract);
             return jsonResponse(200, o);
         }
         if (path == "/v1/chat/completions")
@@ -395,6 +440,7 @@ string handleRequest(ref ServerContext ctx, string req)
             choices.array ~= choice;
             o["choices"] = choices;
             o["route"] = plan.toJson();
+            o["statusContract"] = JSONValue(turnStatusPromptContract());
             return jsonResponse(200, o);
         }
     }

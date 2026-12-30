@@ -20,6 +20,23 @@ enum NodeStatus : string
     awaitingUser = "awaiting_user",
 }
 
+/// Canonical model-reported turn/thread outcome status.
+enum TurnStatus : string
+{
+    none = "",
+    needsFollowup = "needs_followup",
+    needsClarification = "needs_clarification",
+    needsApproval = "needs_approval",
+    needsReview = "needs_review",
+    inProgress = "in_progress",
+    waitingExternal = "waiting_external",
+    blocked = "blocked",
+    deferred = "deferred",
+    handoff = "handoff",
+    completed = "completed",
+    failed = "failed",
+}
+
 enum WaitMode : string
 {
     warn = "warn",
@@ -96,13 +113,26 @@ struct ChatLine
     int tokens;
     ProducingAgent producingAgent;
     string eventKind = "message";
+    TurnStatus turnStatus = TurnStatus.none;
+    string turnStatusReason;
 
     static ChatLine fromJson(JSONValue j)
     {
+        import harness.turnstatus : tryParseTurnStatus;
+        import std.json : JSONType;
+
         ChatLine l;
         l.role=j["role"].str; l.text=j["text"].str; l.tokens=cast(int) j["tokens"].integer;
         if ("producing_agent" in j) l.producingAgent=ProducingAgent.fromJson(j["producing_agent"]);
         if ("event_kind" in j) l.eventKind=j["event_kind"].str;
+        if ("turn_status" in j && j["turn_status"].type == JSONType.string)
+        {
+            TurnStatus ts;
+            if (tryParseTurnStatus(j["turn_status"].str, ts))
+                l.turnStatus = ts;
+        }
+        if ("turn_status_reason" in j && j["turn_status_reason"].type == JSONType.string)
+            l.turnStatusReason = j["turn_status_reason"].str;
         return l;
     }
 }
@@ -130,6 +160,9 @@ struct NodeRecord
     string styleMode;
     string stylePolarity;
     string styleProfile;
+    TurnStatus turnStatus = TurnStatus.none;
+    string turnStatusReason;
+    string turnStatusAt;
 
     JSONValue toJson() const
     {
@@ -178,6 +211,12 @@ struct NodeRecord
             o["stylePolarity"] = JSONValue(stylePolarity);
         if (styleProfile.length)
             o["styleProfile"] = JSONValue(styleProfile);
+        if (turnStatus != TurnStatus.none)
+            o["turnStatus"] = JSONValue(cast(string) turnStatus);
+        if (turnStatusReason.length)
+            o["turnStatusReason"] = JSONValue(turnStatusReason);
+        if (turnStatusAt.length)
+            o["turnStatusAt"] = JSONValue(turnStatusAt);
         return o;
     }
 
@@ -225,6 +264,22 @@ struct NodeRecord
             n.stylePolarity = j["stylePolarity"].str;
         if ("styleProfile" in j)
             n.styleProfile = j["styleProfile"].str;
+        if ("turnStatus" in j)
+        {
+            import harness.turnstatus : tryParseTurnStatus;
+            import std.json : JSONType;
+
+            if (j["turnStatus"].type == JSONType.string)
+            {
+                TurnStatus ts;
+                if (tryParseTurnStatus(j["turnStatus"].str, ts))
+                    n.turnStatus = ts;
+            }
+        }
+        if ("turnStatusReason" in j)
+            n.turnStatusReason = j["turnStatusReason"].str;
+        if ("turnStatusAt" in j)
+            n.turnStatusAt = j["turnStatusAt"].str;
         return n;
     }
 }

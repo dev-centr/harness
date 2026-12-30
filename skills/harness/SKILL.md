@@ -12,10 +12,12 @@ Drive `harness` through its one-shot CLI (`--json`) or Agent Client Protocol (`h
 ## Commands
 
 ```powershell
-# Initialize, spawn, prompt, and inspect actor graph
+# Initialize, spawn, prompt, complete with status, and inspect actor graph
 harness init .\my-chat
 harness spawn .\my-chat --parent=coordinator --type=task --title=docs-sync --model=grok-4.7-high
 harness prompt .\my-chat --node=coordinator --text="sync the docs"
+harness complete .\my-chat --node=coordinator --turn-status=needs_followup --summary="awaiting confirmation"
+harness statuses
 harness peek .\my-chat --node=coordinator
 harness steer .\my-chat --node=coordinator --text="focus on reference docs"
 

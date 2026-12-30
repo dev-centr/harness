@@ -5,6 +5,7 @@ import harness.models;
 import harness.skillrouter;
 import harness.store;
 import harness.styleprofile;
+import harness.turnstatus;
 import harness.waitgraph;
 
 import std.algorithm : startsWith;
@@ -182,9 +183,12 @@ struct SessionControl
         auto summary = clip(text, 80);
         store.setStatus(nodeId, NodeStatus.running, summary);
         note(who, "prompt", nodeId, turnId, summary);
+        auto statusContract = turnStatusPromptContract();
         auto res = turnResult(store, nodeId, turn);
         res["retrievedSkills"] = retrievedSkills;
         res["skillEnvelope"] = JSONValue(skillEnvelope);
+        res["statusContract"] = JSONValue(statusContract);
+        res["effectivePrompt"] = JSONValue(buildPromptEnvelope(text, skillEnvelope, statusContract));
         return res;
     }
 
@@ -219,24 +223,97 @@ struct SessionControl
         return stop(caller, nodeId, "cancelled", "cancel");
     }
 
-    JSONValue complete(string caller, string nodeId, string summary)
+    JSONValue complete(string caller, string nodeId, string summary, string turnStatusStr = "", string replyText = "")
     {
         auto who = normalizeCaller(caller);
         requireControl(who, nodeId);
         auto turn = requireOpen(nodeId);
         summary = summary.strip;
-        if (!summary.length)
-            summary = "done";
+
+        TurnStatus resolvedTs = TurnStatus.none;
+        if (turnStatusStr.length)
+        {
+            if (!tryParseTurnStatus(turnStatusStr, resolvedTs))
+                throw new SessionError("bad_request", "invalid turnStatus: " ~ turnStatusStr);
+        }
+
+        string cleanReply;
+        string extractedReason;
+        if (replyText.length)
+        {
+            auto parsed = extractTurnStatus(replyText);
+            cleanReply = parsed.cleanText;
+            if (resolvedTs == TurnStatus.none && parsed.found)
+                resolvedTs = parsed.status;
+            if (parsed.found && parsed.reason.length)
+                extractedReason = parsed.reason;
+
+            ChatLine assistantLine = ChatLine("assistant", cleanReply, cast(int) cleanReply.split.length);
+            assistantLine.turnStatus = resolvedTs;
+            assistantLine.turnStatusReason = summary.length ? summary : extractedReason;
+            store.appendChat(nodeId, assistantLine, false);
+        }
+
+        auto finalReason = summary.length ? summary : extractedReason;
+        if (!finalReason.length)
+            finalReason = resolvedTs != TurnStatus.none ? turnStatusSpec(resolvedTs).label : "done";
+
         turn = cloneObject(turn);
         turn["state"] = JSONValue("done");
+        if (resolvedTs != TurnStatus.none)
+        {
+            turn["turnStatus"] = JSONValue(cast(string) resolvedTs);
+            turn["turnStatusReason"] = JSONValue(finalReason);
+        }
         turn["at"] = JSONValue(utcNow());
         store.appendTurn(nodeId, turn);
-        auto node = store.setStatus(nodeId, NodeStatus.idle, clip(summary, 80));
-        node.awaitingUser = false;
-        store.saveNode(node);
-        store.appendChat(nodeId, ChatLine("system", "complete " ~ turn["id"].str ~ ": " ~ clip(summary, 120), 0));
-        note(who, "complete", nodeId, turn["id"].str, clip(summary, 80));
-        return turnResult(store, nodeId, turn);
+
+        NodeRecord node;
+        if (resolvedTs != TurnStatus.none)
+        {
+            node = store.setTurnStatus(nodeId, resolvedTs, finalReason);
+        }
+        else
+        {
+            node = store.setStatus(nodeId, NodeStatus.idle, clip(finalReason, 80));
+            node.awaitingUser = false;
+            store.saveNode(node);
+        }
+
+        auto completeNote = "complete " ~ turn["id"].str;
+        if (resolvedTs != TurnStatus.none)
+            completeNote ~= " [" ~ cast(string) resolvedTs ~ "]";
+        completeNote ~= ": " ~ clip(finalReason, 120);
+        store.appendChat(nodeId, ChatLine("system", completeNote, 0));
+        note(who, "complete", nodeId, turn["id"].str, clip(finalReason, 80));
+
+        auto res = turnResult(store, nodeId, turn);
+        res["nodeStatus"] = JSONValue(cast(string) node.status);
+        res["awaitingUser"] = JSONValue(node.awaitingUser);
+        if (node.turnStatus != TurnStatus.none)
+        {
+            res["turnStatus"] = JSONValue(cast(string) node.turnStatus);
+            res["turnStatusReason"] = JSONValue(node.turnStatusReason);
+        }
+        return res;
+    }
+
+    JSONValue reportStatus(string caller, string nodeId, string turnStatusStr, string reason = "")
+    {
+        auto who = normalizeCaller(caller);
+        requireControl(who, nodeId);
+        TurnStatus ts;
+        if (!tryParseTurnStatus(turnStatusStr, ts))
+            throw new SessionError("bad_request", "invalid turnStatus: " ~ turnStatusStr);
+        auto node = store.setTurnStatus(nodeId, ts, reason);
+        note(who, "turn_status", nodeId, "", cast(string) ts ~ (node.turnStatusReason.length ? ": " ~ clip(node.turnStatusReason, 80) : ""));
+        JSONValue o = JSONValue.emptyObject;
+        o["node"] = node.toJson();
+        o["turnStatus"] = JSONValue(cast(string) node.turnStatus);
+        o["turnStatusReason"] = JSONValue(node.turnStatusReason);
+        o["nodeStatus"] = JSONValue(cast(string) node.status);
+        o["awaitingUser"] = JSONValue(node.awaitingUser);
+        return o;
     }
 
     JSONValue wait(string caller, string nodeId, string target, string mode)
@@ -596,7 +673,11 @@ SessionHttp dispatchSession(ref ChatStore store, Mixr* mixr, string method, stri
         if (path == "/api/session/cancel")
             return jsonOk(sc.cancel(caller, needStr(j, "nodeId")));
         if (path == "/api/session/complete")
-            return jsonOk(sc.complete(caller, needStr(j, "nodeId"), optStr(j, "summary")));
+            return jsonOk(sc.complete(caller, needStr(j, "nodeId"), optStr(j, "summary"),
+                optStr(j, "turnStatus"), optStr(j, "replyText")));
+        if (path == "/api/session/status")
+            return jsonOk(sc.reportStatus(caller, needStr(j, "nodeId"), needStr(j, "turnStatus"),
+                optStr(j, "reason", optStr(j, "summary"))));
         if (path == "/api/session/wait")
             return jsonOk(sc.wait(caller, optStr(j, "nodeId"), needStr(j, "target"), optStr(j, "mode", "warn")));
         if (path == "/api/session/approval")

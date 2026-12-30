@@ -2,6 +2,7 @@ module harness.store;
 
 import harness.closeout : closeoutSystemAddendum, countNonTerminalTasks, defaultCloseout;
 import harness.models;
+import harness.turnstatus : awaitingUserFor, extractTurnStatus, nodeStatusFor, turnStatusSpec;
 
 import std.array : split;
 import std.algorithm : canFind, sort, splitter;
@@ -119,11 +120,22 @@ struct ChatStore
         return nodes;
     }
 
-    size_t appendChat(string nodeId, ChatLine line)
+    size_t appendChat(string nodeId, ChatLine line, bool syncTurnStatus = true)
     {
         line.producingAgent.validate();
         import std.exception : enforce;
         enforce(line.eventKind == "message" || line.eventKind == "edit", "event.kind");
+        if (line.role == "assistant" && line.turnStatus == TurnStatus.none)
+        {
+            auto parsed = extractTurnStatus(line.text);
+            if (parsed.found)
+            {
+                line.text = parsed.cleanText;
+                line.turnStatus = parsed.status;
+                if (!line.turnStatusReason.length)
+                    line.turnStatusReason = parsed.reason;
+            }
+        }
         auto nd = nodeDir(nodeId);
         mkdirRecurse(nd);
         auto chatPath = buildPath(nd, "chat.jsonl");
@@ -141,12 +153,25 @@ struct ChatStore
         rec["role"] = JSONValue(line.role);
         rec["text"] = JSONValue(line.text);
         rec["tokens"] = JSONValue(line.tokens);
+        if (line.turnStatus != TurnStatus.none)
+        {
+            rec["turn_status"] = JSONValue(cast(string) line.turnStatus);
+            if (line.turnStatusReason.length)
+                rec["turn_status_reason"] = JSONValue(line.turnStatusReason);
+        }
         rec["at"] = JSONValue(at);
         append(chatPath, rec.toString() ~ "\n");
-        auto node = loadNode(nodeId);
-        node.lastEventAt = at;
-        node.lastTouchedAt = at;
-        saveNode(node);
+        if (syncTurnStatus && line.role == "assistant" && line.turnStatus != TurnStatus.none)
+        {
+            setTurnStatus(nodeId, line.turnStatus, line.turnStatusReason);
+        }
+        else
+        {
+            auto node = loadNode(nodeId);
+            node.lastEventAt = at;
+            node.lastTouchedAt = at;
+            saveNode(node);
+        }
         return existing + 1;
     }
 
@@ -303,6 +328,38 @@ struct ChatStore
         m["status"] = JSONValue(cast(string) status);
         m["summary"] = JSONValue(node.summary);
         appendMetathread("summary", m);
+        return node;
+    }
+
+    NodeRecord setTurnStatus(string nodeId, TurnStatus ts, string reason = "")
+    {
+        auto node = loadNode(nodeId);
+        auto now = utcNow();
+        auto spec = turnStatusSpec(ts);
+        auto cleanReason = reason.strip;
+        if (cleanReason.length > 160)
+            cleanReason = cleanReason[0 .. 160];
+
+        node.turnStatus = ts;
+        node.turnStatusReason = cleanReason;
+        node.turnStatusAt = now;
+        node.status = nodeStatusFor(ts);
+        node.awaitingUser = awaitingUserFor(ts);
+        if (cleanReason.length)
+            node.summary = cleanReason;
+        else if (!node.summary.length)
+            node.summary = spec.label;
+        node.lastEventAt = now;
+        node.lastTouchedAt = now;
+        saveNode(node);
+
+        JSONValue m = JSONValue.emptyObject;
+        m["node"] = JSONValue(nodeId);
+        m["turnStatus"] = JSONValue(cast(string) ts);
+        m["status"] = JSONValue(cast(string) node.status);
+        m["reason"] = JSONValue(cleanReason);
+        m["awaitingUser"] = JSONValue(node.awaitingUser);
+        appendMetathread("turn_status", m);
         return node;
     }
 

@@ -2,6 +2,17 @@
 :toc: preamble
 :toclevels: 3
 
+== 2026-12-29
+
+=== Model-returned prompt turn statuses and Desk UI indicators
+
+* Added canonical `TurnStatus` repertoire (11 values: `needs_approval`, `needs_clarification`, `blocked`, `needs_followup`, `needs_review`, `in_progress`, `waiting_external`, `failed`, `completed`, `deferred`, `handoff`) with strict `snake_case` parsing and projection to `NodeStatus` and `awaitingUser`.
+* Prompts returned from `SessionControl.prompt`, `harness acp`, `POST /api/spawn`, `POST /api/provider/session|turn`, and `POST /v1/chat/completions` include `statusContract` (and `effectivePrompt` on `prompt`) instructing models to emit a trailing `HARNESS_STATUS: {"status":"<id>","reason":"<short 1-line summary>"}` line.
+* `ChatStore.appendChat` and `SessionControl.complete` parse and strip trailing `HARNESS_STATUS:` directives (tolerating optional wrapper code fences and failing open on malformed/missing lines), persist `turnStatus` / `turnStatusReason` / `turnStatusAt` across `chat.jsonl`, `turns.jsonl`, `meta.json`, and `orchestrator/meta.jsonl`, and project `NodeStatus` + `awaitingUser`.
+* Added `GET /api/statuses`, `POST /api/session/status`, `harness statuses`, `--turn-status`/`--reply`/`--reason` CLI flags, updated MCP `harness_complete` schema, and extended ProtoRPC `HarnessNodeMsg` / `HarnessSetStatusReq`.
+* Replaced static dots in the Desk UI (`web/`) with crisp inline 16×16 SVG status icons, semantic badges, inline message status pills, clickable triage count/filter chips, a collapsible status legend, and a fork status selector.
+* link:changelog-details/2026-12-29 - prompt-turn-statuses.adoc[Details]
+
 == 2026-12-25
 
 === Hive root env is CODE_ROOT only

@@ -6,6 +6,7 @@ import harness.mixr : parseNodeStatus, parseNodeType;
 import harness.models;
 import harness.session : harnessVersion;
 import harness.store;
+import harness.turnstatus : tryParseTurnStatus;
 import protorpc.codec;
 import protorpc.envelope;
 import protorpc.router;
@@ -56,6 +57,8 @@ struct HarnessNodeMsg
     @protoField(9) string mixrModel;
     @protoField(10) bool hidden;
     @protoField(11) bool awaitingUser;
+    @protoField(12) string turnStatus;
+    @protoField(13) string turnStatusReason;
 
     mixin AssertValidProtoSchema!HarnessNodeMsg;
 }
@@ -98,6 +101,7 @@ struct HarnessSetStatusReq
     @protoField(1) string nodeId;
     @protoField(2) string status;
     @protoField(3) string summary;
+    @protoField(4) string turnStatus;
 
     mixin AssertValidProtoSchema!HarnessSetStatusReq;
 }
@@ -139,6 +143,8 @@ HarnessNodeMsg toProtoNode(const ref NodeRecord n) @safe pure nothrow
     m.mixrModel = n.mixrModel;
     m.hidden = n.hidden;
     m.awaitingUser = n.awaitingUser;
+    m.turnStatus = cast(string) n.turnStatus;
+    m.turnStatusReason = n.turnStatusReason;
     return m;
 }
 
@@ -211,13 +217,24 @@ class HarnessRpcService
 
         registerProto!(HarnessSetStatusReq, HarnessSetStatusResp)(dispatcher, harnessMethodSetStatus,
             (const ref HarnessSetStatusReq req, out HarnessSetStatusResp resp) @trusted {
-                if (!req.nodeId.length || !req.status.length)
-                    return RpcResult.err(StatusCode.invalidArgument, "nodeId and status are required");
+                if (!req.nodeId.length || (!req.status.length && !req.turnStatus.length))
+                    return RpcResult.err(StatusCode.invalidArgument, "nodeId and status or turnStatus are required");
                 try
                 {
                     synchronized (lock)
                     {
-                        auto n = store.setStatus(req.nodeId, parseNodeStatus(req.status), req.summary);
+                        NodeRecord n;
+                        if (req.turnStatus.length)
+                        {
+                            TurnStatus ts;
+                            if (!tryParseTurnStatus(req.turnStatus, ts))
+                                return RpcResult.err(StatusCode.invalidArgument, "invalid turnStatus: " ~ req.turnStatus);
+                            n = store.setTurnStatus(req.nodeId, ts, req.summary);
+                        }
+                        else
+                        {
+                            n = store.setStatus(req.nodeId, parseNodeStatus(req.status), req.summary);
+                        }
                         resp.node = toProtoNode(n);
                     }
                     return RpcResult.ok();
@@ -281,12 +298,13 @@ class HarnessRpcClient
         return callProto!(HarnessSpawnReq, HarnessSpawnResp)(transport, harnessMethodSpawn, req, resp);
     }
 
-    RpcResult setStatus(string nodeId, string status, string summary, out HarnessSetStatusResp resp) @safe
+    RpcResult setStatus(string nodeId, string status, string summary, out HarnessSetStatusResp resp, string turnStatus = "") @safe
     {
         HarnessSetStatusReq req;
         req.nodeId = nodeId;
         req.status = status;
         req.summary = summary;
+        req.turnStatus = turnStatus;
         return callProto!(HarnessSetStatusReq, HarnessSetStatusResp)(transport, harnessMethodSetStatus, req, resp);
     }
 

@@ -22,6 +22,7 @@
       <div class="shell-identity">
         <span class="shell-label">Harness</span>
         <strong id="run-chip">coordinator</strong>
+        <div class="status-summary" id="status-summary" role="group" aria-label="Status counts"></div>
       </div>
       <div class="shell-controls">
         <div class="view-mode" role="group" aria-label="View mode">
@@ -29,9 +30,18 @@
           <button type="button" class="view-mode-btn" data-view="grid">Grid</button>
           <button type="button" class="view-mode-btn" data-view="tree">Tree</button>
         </div>
+        <button type="button" id="btn-status-legend" class="epoch-btn status-legend-btn" aria-expanded="false" aria-controls="status-legend">Statuses</button>
         <button type="button" id="btn-spawn-task" class="epoch-btn">Spawn task</button>
       </div>
     </header>
+
+    <section class="status-legend" id="status-legend" aria-label="Thread status legend" hidden>
+      <div class="status-legend-head">
+        <strong class="panel-label">Thread status repertoire</strong>
+        <code class="status-legend-wire" id="status-legend-wire">HARNESS_STATUS: {"status":"&lt;id&gt;","reason":"&lt;short 1-line summary&gt;"}</code>
+      </div>
+      <div class="status-legend-grid" id="status-legend-grid"></div>
+    </section>
 
     <section class="env-alert" id="env-alert" role="alert" aria-live="polite" hidden>
       <div class="env-alert-body">
@@ -106,6 +116,7 @@
         <span class="fork-meta" id="fork-status"></span>
       </div>
       <div class="fork-actions">
+        <select id="fork-status-select" class="fork-status-select" aria-label="Set thread status"></select>
         <button type="button" id="btn-mark-complete" class="fork-action">Mark completed</button>
         <button type="button" id="btn-archive" class="fork-action">Archive</button>
       </div>
