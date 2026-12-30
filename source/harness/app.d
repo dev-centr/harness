@@ -1,6 +1,7 @@
 module harness.app;
 
 import harness.acp;
+import harness.mailbox;
 import harness.mcp;
 import harness.mixr;
 import harness.models;
@@ -14,6 +15,7 @@ import harness.skillrouter;
 import harness.store;
 import harness.styleprofile;
 import harness.turnstatus;
+import harness.warning_policy;
 
 import std.array : split;
 import std.conv : to;
@@ -93,6 +95,12 @@ int main(string[] args)
         return cmdRpcCall(args);
     case "skills":
         return cmdSkills(args);
+    case "mailbox":
+        return cmdMailbox(args);
+    case "commit-delta":
+        return cmdCommitDelta(args);
+    case "warning-policy":
+        return cmdWarningPolicy(args);
     default:
         printUsage();
         return 1;
@@ -680,6 +688,339 @@ int cmdSkills(string[] args)
     }
 }
 
+int cmdMailbox(string[] args)
+{
+    if (args.length < 2)
+    {
+        stderr.writeln("Usage: harness mailbox <subscribe|unsubscribe|list|inbox|drain|digest|ack|burst|memory|wakeups> <chat-root> [options]");
+        return 1;
+    }
+    auto sub = args[1];
+    auto subArgs = args[1 .. $];
+
+    string subscriber, objectId, reason, format = "json", eventId;
+    bool urgentOnly, includeAcked, consume, burstOn, burstOff, jsonOut;
+    int limit;
+    long seq, ver;
+
+    getopt(subArgs,
+        "subscriber", &subscriber,
+        "object", &objectId,
+        "urgent-only", &urgentOnly,
+        "include-acked", &includeAcked,
+        "consume", &consume,
+        "format", &format,
+        "limit", &limit,
+        "seq", &seq,
+        "event-id", &eventId,
+        "on", &burstOn,
+        "off", &burstOff,
+        "reason", &reason,
+        "version", &ver,
+        "json", &jsonOut);
+
+    if (subArgs.length < 2)
+    {
+        stderr.writeln("Usage: harness mailbox ", sub, " <chat-root> [options]");
+        return 1;
+    }
+    MailboxStore mb = { root: subArgs[1] };
+
+    try
+    {
+        switch (sub)
+        {
+        case "subscribe":
+            auto entries = mb.subscribe(subscriber, objectId, urgentOnly);
+            JSONValue o = JSONValue.emptyObject;
+            o["object_id"] = JSONValue(normalizeObjectId(objectId));
+            JSONValue arr = JSONValue.emptyArray;
+            foreach (ref e; entries)
+                arr.array ~= e.toJson();
+            o["subscribers"] = arr;
+            writeln(o.toPrettyString());
+            return 0;
+
+        case "unsubscribe":
+            auto removed = mb.unsubscribe(subscriber, objectId);
+            JSONValue o = JSONValue.emptyObject;
+            o["object_id"] = JSONValue(normalizeObjectId(objectId));
+            o["subscriber"] = JSONValue(subscriber);
+            o["removed"] = JSONValue(removed);
+            writeln(o.toPrettyString());
+            return 0;
+
+        case "list":
+            writeln(mb.listSubscribers(objectId).toPrettyString());
+            return 0;
+
+        case "inbox":
+            if (!subscriber.length)
+                throw new MailboxError("bad_request", "--subscriber is required");
+            auto evs = mb.readInbox(subscriber, includeAcked, limit > 0 ? cast(size_t) limit : 0);
+            JSONValue o = JSONValue.emptyObject;
+            o["subscriber"] = JSONValue(subscriber);
+            JSONValue arr = JSONValue.emptyArray;
+            foreach (ref e; evs)
+                arr.array ~= e.toJson();
+            o["events"] = arr;
+            o["count"] = JSONValue(cast(long) evs.length);
+            writeln(o.toPrettyString());
+            return 0;
+
+        case "drain":
+            if (!subscriber.length)
+                throw new MailboxError("bad_request", "--subscriber is required");
+            auto d = mb.drain(subscriber);
+            if (!jsonOut && format == "envelope")
+                writeln(d.markdown);
+            else
+                writeln(d.toJson().toPrettyString());
+            return 0;
+
+        case "digest":
+            if (!subscriber.length)
+                throw new MailboxError("bad_request", "--subscriber is required");
+            auto d = mb.digest(subscriber, consume);
+            if (!jsonOut && format == "envelope")
+                writeln(d.markdown);
+            else
+                writeln(d.toJson().toPrettyString());
+            return 0;
+
+        case "ack":
+            if (!subscriber.length)
+                throw new MailboxError("bad_request", "--subscriber is required");
+            auto cursor = mb.ack(subscriber, seq, eventId);
+            JSONValue o = JSONValue.emptyObject;
+            o["subscriber"] = JSONValue(subscriber);
+            o["cursor_seq"] = JSONValue(cursor);
+            if (eventId.length)
+                o["acked_event_id"] = JSONValue(eventId);
+            writeln(o.toPrettyString());
+            return 0;
+
+        case "burst":
+            BurstState bs;
+            if (burstOn && burstOff)
+                throw new MailboxError("bad_request", "pass either --on or --off, not both");
+            if (burstOn || burstOff)
+                bs = mb.setBurst(burstOn, subscriber, reason);
+            else
+                bs = mb.getBurstState();
+            writeln(bs.toJson().toPrettyString());
+            return 0;
+
+        case "memory":
+            if (objectId.length)
+            {
+                MemoryEntry entry;
+                if (!mb.getMemory(objectId, entry, ver))
+                    throw new MailboxError("not_found", "no shared memory entry for " ~ objectId);
+                writeln(entry.toJson().toPrettyString());
+            }
+            else
+            {
+                auto entries = mb.listMemory();
+                JSONValue o = JSONValue.emptyObject;
+                JSONValue arr = JSONValue.emptyArray;
+                foreach (ref m; entries)
+                    arr.array ~= m.toJson();
+                o["entries"] = arr;
+                o["count"] = JSONValue(cast(long) entries.length);
+                writeln(o.toPrettyString());
+            }
+            return 0;
+
+        case "wakeups":
+            auto items = mb.readWakeups(subscriber, limit > 0 ? cast(size_t) limit : 50);
+            JSONValue o = JSONValue.emptyObject;
+            JSONValue arr = JSONValue.emptyArray;
+            foreach (ref it; items)
+                arr.array ~= it;
+            o["wakeups"] = arr;
+            writeln(o.toPrettyString());
+            return 0;
+
+        default:
+            stderr.writeln("Unknown mailbox subcommand: ", sub);
+            return 1;
+        }
+    }
+    catch (MailboxError e)
+    {
+        stderr.writeln(e.code, ": ", e.msg);
+        return 1;
+    }
+}
+
+int cmdCommitDelta(string[] args)
+{
+    CommitDeltaRequest req;
+    string opStr = "update", deliveryStr = "latent";
+    int added, removed;
+    bool jsonOut;
+    getopt(args,
+        "event-id", &req.eventId,
+        "object", &req.objectId,
+        "producer", &req.producerAgent,
+        "op", &opStr,
+        "expected-version", &req.expectedVersion,
+        "added", &added,
+        "removed", &removed,
+        "interface", &req.interfaceSummary,
+        "diff-ref", &req.diffRef,
+        "summary", &req.summary,
+        "invariant", &req.invariants,
+        "decision", &req.decisions,
+        "artifact", &req.artifactRefs,
+        "changelog-note", &req.changelogNote,
+        "delivery", &deliveryStr,
+        "origin", &req.origin,
+        "reason", &req.reason,
+        "wakeup-depth", &req.wakeupDepth,
+        "max-wakeup-depth", &req.maxWakeupDepth,
+        "include-self", &req.includeSelf,
+        "json", &jsonOut);
+
+    if (args.length < 2)
+    {
+        stderr.writeln("Usage: harness commit-delta <chat-root> --object=... --producer=... [options]");
+        return 1;
+    }
+    if (!tryParseDeltaOp(opStr, req.op))
+    {
+        stderr.writeln("bad_request: invalid op: ", opStr);
+        return 1;
+    }
+    if (!tryParseDeliveryMode(deliveryStr, req.deliveryMode))
+    {
+        stderr.writeln("bad_request: invalid delivery mode: ", deliveryStr);
+        return 1;
+    }
+    req.lineDelta = LineDelta(added, removed);
+
+    MailboxStore mb = { root: args[1] };
+    try
+    {
+        auto res = mb.commitDelta(req);
+        writeln(res.toJson().toPrettyString());
+        return res.conflict ? 2 : 0;
+    }
+    catch (MailboxError e)
+    {
+        stderr.writeln(e.code, ": ", e.msg);
+        return 1;
+    }
+}
+
+int cmdWarningPolicy(string[] args)
+{
+    import std.array : appender;
+    import std.file : exists, mkdirRecurse, readText, write;
+    import std.path : dirName;
+
+    if (args.length < 2)
+    {
+        stderr.writeln("Usage: harness warning-policy <init|check|explain> [options]");
+        return 1;
+    }
+    auto sub = args[1];
+    auto subArgs = args[1 .. $];
+
+    string policyPath, inputPath, baselinePath, testOutputPath, toolchain = "auto", lineText, changelogNote;
+    string[] changedFiles;
+    int testExit;
+    bool strict, force, jsonOut;
+
+    getopt(subArgs,
+        "policy", &policyPath,
+        "path", &policyPath,
+        "input", &inputPath,
+        "baseline", &baselinePath,
+        "test-output", &testOutputPath,
+        "test-exit", &testExit,
+        "toolchain", &toolchain,
+        "line", &lineText,
+        "changed", &changedFiles,
+        "changelog-note", &changelogNote,
+        "strict", &strict,
+        "force", &force,
+        "json", &jsonOut);
+
+    string readInputOrStdin(string filePath)
+    {
+        if (filePath.length)
+            return exists(filePath) ? readText(filePath) : "";
+        auto buf = appender!string;
+        char[4096] chunk = void;
+        while (!stdin.eof)
+        {
+            auto s = stdin.rawRead(chunk[]);
+            if (!s.length)
+                break;
+            buf ~= s;
+        }
+        return buf.data;
+    }
+
+    switch (sub)
+    {
+    case "init":
+        auto target = policyPath.length ? policyPath : ".warning-policy.kdl";
+        if (exists(target) && !force)
+        {
+            stderr.writeln("conflict: policy file already exists: ", target, " (pass --force to overwrite)");
+            return 1;
+        }
+        auto parent = dirName(target);
+        if (parent.length && parent != ".")
+            mkdirRecurse(parent);
+        write(target, defaultWarningPolicyKdl());
+        JSONValue o = JSONValue.emptyObject;
+        o["path"] = JSONValue(target);
+        o["initialized"] = JSONValue(true);
+        writeln(o.toPrettyString());
+        return 0;
+
+    case "check":
+        auto policy = loadWarningPolicyFile(policyPath);
+        BatchGateInput input;
+        input.compilerOutput = readInputOrStdin(inputPath);
+        input.toolchainHint = toolchain;
+        input.testExitCode = testExit;
+        input.testFailed = testExit != 0;
+        if (testOutputPath.length && exists(testOutputPath))
+            input.testOutput = readText(testOutputPath);
+        if (baselinePath.length && exists(baselinePath))
+            input.baseline = parseDiagnostics(readText(baselinePath), toolchain);
+        input.changedFiles = changedFiles;
+        input.changelogNote = changelogNote;
+        input.strict = strict;
+
+        auto res = evaluateMicroBatch(policy, input);
+        writeln(res.toJson().toPrettyString());
+        return res.passed ? 0 : 2;
+
+    case "explain":
+        auto policy = loadWarningPolicyFile(policyPath);
+        auto text = lineText.length ? lineText : readInputOrStdin(inputPath);
+        auto diags = parseDiagnostics(text, toolchain);
+        JSONValue arr = JSONValue.emptyArray;
+        foreach (ref d; diags)
+            arr.array ~= explainDiagnostic(policy, d).toJson();
+        JSONValue o = JSONValue.emptyObject;
+        o["policy"] = JSONValue(policy.name);
+        o["decisions"] = arr;
+        writeln(o.toPrettyString());
+        return 0;
+
+    default:
+        stderr.writeln("Unknown warning-policy subcommand: ", sub);
+        return 1;
+    }
+}
+
 void printUsage()
 {
     writeln(`harness — DevCentr actor-model harness (D + tgc)
@@ -709,6 +1050,9 @@ Commands:
   harness skills audit [--skills-dir=...] [--cache=...] [--force]
   harness skills register-consumer --name=<harness> [--note="..."] [--shared-dir=...]
   harness skills check-install --name=<skill> [--skills-dir=...] [--cache=...]
+  harness mailbox <subscribe|unsubscribe|list|inbox|drain|digest|ack|burst|memory|wakeups> <chat-root> [options] [--json]
+  harness commit-delta <chat-root> --object=... --producer=... [--op=update] [--event-id=...] [--expected-version=-1] [--delivery=latent|urgent] [--json]
+  harness warning-policy <init|check|explain> [--policy=...] [--input=FILE] [--toolchain=auto|d|ts|biome|cargo] [--json]
   harness mcp <chat-root>
   harness acp <chat-root>
 `);

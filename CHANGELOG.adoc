@@ -2,6 +2,17 @@
 :toc: preamble
 :toclevels: 3
 
+== 2026-12-30
+
+=== Filesystem subscriber mailbox, atomic `commit_delta`, and warning policy gate
+
+* Published `docs/subscriber-mailbox-spec.adoc` defining the event schema (`event_id`, `object_id`, `producer_agent`, `op`, `seq`/`version`, `expected_version` CAS, `line_delta`, `interface_summary`, `diff_ref`, `memory_ref`), dual-mode delivery (latent coalesced digest vs. urgent wakeups with `origin`, `reason`, `max_wakeup_depth`, and burst suspension), WAL-atomic `commit_delta`, and harness/CLI/MCP layer split.
+* Added `source/harness/mailbox.d` with fine-grained per-object subscriptions, burst coalescing, shared memory pool, WAL rollback/recovery (`wal.active.json` + `wal.jsonl`), idempotency by `event_id`, optimistic concurrency control (`cas_conflict`), urgent wakeup loop/burst gating, and `<mailbox_digest>` turn-boundary injection inside `SessionControl.prompt`.
+* Added `source/harness/warning_policy.d` with declarative KDL and JSON5 policy parsing, diagnostic normalization (`D/LDC/DMD`, TypeScript, Biome, Cargo/rustc), allowlist/blocklist filtering (block overrides allow; errors never suppressed), baseline-diff newly introduced warning detection, test-exception batch-breaker quarantine, and changelog coupling metadata.
+* Wired CLI commands (`harness mailbox`, `harness commit-delta`, `harness warning-policy` with `--json`), `harness serve` HTTP routes (`/api/mailbox/*`, `/api/commit-delta`, `/api/warning-policy/*`), and thin cross-harness `harness mcp` bridge tools (`harness_mailbox_subscribe`, `harness_mailbox_pull`, `harness_commit_delta`, `harness_memory_get`, `harness_warning_policy_check`).
+* Added `tests/mailbox_test.d` and `tests/warning_policy_test.d`.
+* link:changelog-details/2026-12-30 - subscriber-mailbox-and-warning-policy.adoc[Details]
+
 == 2026-12-29
 
 === Model-returned prompt turn statuses and Desk UI indicators

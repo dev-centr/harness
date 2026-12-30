@@ -1,0 +1,26 @@
+= 2026-12-30
+
+== Filesystem subscriber mailbox, atomic `commit_delta`, and warning policy gate
+
+Harness now provides push-based cross-worker awareness via a per-filesystem-object subscriber mailbox coupled atomically with a shared memory pool, plus a deterministic micro-batch warning policy gate.
+
+== Protocol specification
+
+* `docs/subscriber-mailbox-spec.adoc` publishes the wire schema, canonical object ID rules (`path` or `iface:<id>`), WAL commit/rollback lifecycle, dual-mode delivery rules, warning policy role, and layer split (harness native hot path vs. CLI operator control vs. thin MCP cross-harness bridge).
+
+== Core modules
+
+* `source/harness/mailbox.d` — Stores subscribers and burst state in `mailbox/subscribers.json`, global `seq`/versions/idempotency records in `mailbox/memory/index.json`, versioned shared memory records in `mailbox/memory/entries/` and `history.jsonl`, lean subscriber inboxes in `mailbox/inboxes/`, urgent wakeup logs in `mailbox/wakeups.jsonl`, and transactional WAL rollback state in `mailbox/wal.active.json` + `wal.jsonl`.
+* `source/harness/warning_policy.d` — Loads declarative KDL or JSON5/JSON warning policies, normalizes compiler/linter output from D (`ldc2`/`dmd`), TypeScript (`tsc`), Biome (JSON/text), and Cargo/rustc (JSON/text), detects newly introduced warnings relative to baseline diagnostics, quarantines batches on test exceptions/errors/blocked warnings, tracks changelog coupling metadata, and formats actionable-only `<warning_policy_gate>` prompt injections.
+* `source/harness/turnstatus.d` / `source/harness/session.d` — `buildPromptEnvelope` accepts an optional `mailboxDigest` parameter; `SessionControl.prompt` drains unread mailbox deltas automatically into `effectivePrompt` with zero extra model turns.
+
+== Operator and bridge surfaces
+
+* `source/harness/app.d` — Adds `harness mailbox <subscribe|unsubscribe|list|inbox|drain|digest|ack|burst|memory|wakeups>`, `harness commit-delta`, and `harness warning-policy <init|check|explain>`, accepting `--json`.
+* `source/harness/server.d` — Adds `GET /api/mailbox/{subscribers,inbox,digest,memory,burst,wakeups,wal}` and `POST /api/mailbox/{subscribe,unsubscribe,drain,ack,burst}`, `POST /api/commit-delta` (HTTP `409 Conflict` on CAS mismatch), and `POST /api/warning-policy/{check,explain}`.
+* `source/harness/mcp.d` — Adds thin external cross-harness bridge tools (`harness_mailbox_subscribe`, `harness_mailbox_pull`, `harness_commit_delta`, `harness_memory_get`, `harness_warning_policy_check`).
+
+== Tests
+
+* `tests/mailbox_test.d` — Subscription routing, burst coalescing, WAL rollback & crash recovery, idempotency, CAS conflict rejection, urgent wakeup depth limit & burst suspension, `SessionControl.prompt` digest injection, HTTP routes, and MCP tools.
+* `tests/warning_policy_test.d` — KDL/JSON5 parsing, multi-toolchain normalization (ANSI/CRLF included), block-overrides-allow precedence, baseline-diff new warning detection, test-exception batch-breaker quarantine, strict warning review, and changelog coupling.

@@ -1,6 +1,7 @@
 module harness.server;
 
 import harness.closeout : closeoutPayload;
+import harness.mailbox;
 import harness.mixr;
 import harness.models;
 import harness.pathcheck;
@@ -11,6 +12,7 @@ import harness.styleprofile;
 import harness.temporal;
 import harness.turnstatus;
 import harness.waitgraph;
+import harness.warning_policy;
 
 import std.array : split;
 import std.algorithm : endsWith, startsWith;
@@ -22,6 +24,7 @@ import std.socket;
 import std.stdio : writeln;
 import std.path : buildPath, dirName;
 import std.string : indexOf, strip;
+import std.uri : decodeComponent;
 
 struct ServerContext
 {
@@ -173,6 +176,89 @@ string handleRequest(ref ServerContext ctx, string req)
         {
             return jsonResponse(200, turnStatusCatalogPayload());
         }
+        if (path == "/api/mailbox/subscribers")
+        {
+            MailboxStore mb = { root: ctx.store.root };
+            return jsonResponse(200, mb.listSubscribers(queryParam(query, "object", "")));
+        }
+        if (path == "/api/mailbox/inbox")
+        {
+            MailboxStore mb = { root: ctx.store.root };
+            auto sub = queryParam(query, "subscriber", "");
+            if (!sub.length)
+                return errorResponse(400, "missing subscriber");
+            auto inc = queryParam(query, "includeAcked", "false") == "true";
+            auto lim = parseQueryInt(queryParam(query, "limit", "0"), 0);
+            auto evs = mb.readInbox(sub, inc, lim > 0 ? cast(size_t) lim : 0);
+            JSONValue o = JSONValue.emptyObject;
+            o["subscriber"] = JSONValue(sub);
+            JSONValue arr = JSONValue.emptyArray;
+            foreach (ref e; evs)
+                arr.array ~= e.toJson();
+            o["events"] = arr;
+            o["count"] = JSONValue(cast(long) evs.length);
+            return jsonResponse(200, o);
+        }
+        if (path == "/api/mailbox/digest")
+        {
+            MailboxStore mb = { root: ctx.store.root };
+            auto sub = queryParam(query, "subscriber", "");
+            if (!sub.length)
+                return errorResponse(400, "missing subscriber");
+            auto consume = queryParam(query, "consume", "false") == "true";
+            return jsonResponse(200, mb.digest(sub, consume).toJson());
+        }
+        if (path == "/api/mailbox/memory")
+        {
+            MailboxStore mb = { root: ctx.store.root };
+            auto obj = queryParam(query, "object", "");
+            if (obj.length)
+            {
+                auto ver = cast(long) parseQueryInt(queryParam(query, "version", "0"), 0);
+                MemoryEntry entry;
+                if (!mb.getMemory(obj, entry, ver))
+                    return errorResponse(404, "unknown memory object: " ~ obj);
+                return jsonResponse(200, entry.toJson());
+            }
+            auto entries = mb.listMemory(queryParam(query, "prefix", ""));
+            JSONValue o = JSONValue.emptyObject;
+            JSONValue arr = JSONValue.emptyArray;
+            foreach (ref m; entries)
+                arr.array ~= m.toJson();
+            o["entries"] = arr;
+            o["count"] = JSONValue(cast(long) entries.length);
+            return jsonResponse(200, o);
+        }
+        if (path == "/api/mailbox/burst")
+        {
+            MailboxStore mb = { root: ctx.store.root };
+            return jsonResponse(200, mb.getBurstState().toJson());
+        }
+        if (path == "/api/mailbox/wakeups")
+        {
+            MailboxStore mb = { root: ctx.store.root };
+            auto sub = queryParam(query, "subscriber", "");
+            auto lim = parseQueryInt(queryParam(query, "limit", "50"), 50);
+            auto items = mb.readWakeups(sub, lim > 0 ? cast(size_t) lim : 50);
+            JSONValue o = JSONValue.emptyObject;
+            JSONValue arr = JSONValue.emptyArray;
+            foreach (ref it; items)
+                arr.array ~= it;
+            o["wakeups"] = arr;
+            return jsonResponse(200, o);
+        }
+        if (path == "/api/mailbox/wal")
+        {
+            MailboxStore mb = { root: ctx.store.root };
+            auto lim = parseQueryInt(queryParam(query, "limit", "50"), 50);
+            auto items = mb.readWal(lim > 0 ? cast(size_t) lim : 50);
+            JSONValue o = JSONValue.emptyObject;
+            JSONValue arr = JSONValue.emptyArray;
+            foreach (ref it; items)
+                arr.array ~= it;
+            o["wal"] = arr;
+            return jsonResponse(200, o);
+        }
         if (path == "/api/health" || path == "/health")
         {
             JSONValue o = JSONValue.emptyObject;
@@ -211,6 +297,134 @@ string handleRequest(ref ServerContext ctx, string req)
             if (ctx.pathHealth.status == "fixed" || ctx.pathHealth.status == "error")
                 ctx.store.appendMetathread("env_health", ctx.pathHealth.toJson());
             return jsonResponse(200, ctx.pathHealth.toJson());
+        }
+        if (path == "/api/mailbox/subscribe")
+        {
+            MailboxStore mb = { root: ctx.store.root };
+            try
+            {
+                auto sub = ("subscriber" in j && j["subscriber"].type == JSONType.string) ? j["subscriber"].str : "";
+                auto obj = ("object_id" in j && j["object_id"].type == JSONType.string) ? j["object_id"].str
+                    : (("object" in j && j["object"].type == JSONType.string) ? j["object"].str : "");
+                auto urgentOnly = ("urgent_only" in j && j["urgent_only"].type == JSONType.true_);
+                auto entries = mb.subscribe(sub, obj, urgentOnly);
+                JSONValue o = JSONValue.emptyObject;
+                o["object_id"] = JSONValue(normalizeObjectId(obj));
+                JSONValue arr = JSONValue.emptyArray;
+                foreach (ref e; entries)
+                    arr.array ~= e.toJson();
+                o["subscribers"] = arr;
+                return jsonResponse(200, o);
+            }
+            catch (MailboxError e)
+            {
+                return errorResponse(400, e.msg);
+            }
+        }
+        if (path == "/api/mailbox/unsubscribe")
+        {
+            MailboxStore mb = { root: ctx.store.root };
+            try
+            {
+                auto sub = ("subscriber" in j && j["subscriber"].type == JSONType.string) ? j["subscriber"].str : "";
+                auto obj = ("object_id" in j && j["object_id"].type == JSONType.string) ? j["object_id"].str
+                    : (("object" in j && j["object"].type == JSONType.string) ? j["object"].str : "");
+                JSONValue o = JSONValue.emptyObject;
+                o["removed"] = JSONValue(mb.unsubscribe(sub, obj));
+                return jsonResponse(200, o);
+            }
+            catch (MailboxError e)
+            {
+                return errorResponse(400, e.msg);
+            }
+        }
+        if (path == "/api/mailbox/drain")
+        {
+            MailboxStore mb = { root: ctx.store.root };
+            auto sub = ("subscriber" in j && j["subscriber"].type == JSONType.string) ? j["subscriber"].str : "";
+            if (!sub.length)
+                return errorResponse(400, "missing subscriber");
+            return jsonResponse(200, mb.drain(sub).toJson());
+        }
+        if (path == "/api/mailbox/ack")
+        {
+            MailboxStore mb = { root: ctx.store.root };
+            try
+            {
+                auto sub = ("subscriber" in j && j["subscriber"].type == JSONType.string) ? j["subscriber"].str : "";
+                auto seq = ("seq" in j && j["seq"].type == JSONType.integer) ? j["seq"].integer : 0L;
+                auto evId = ("event_id" in j && j["event_id"].type == JSONType.string) ? j["event_id"].str : "";
+                JSONValue o = JSONValue.emptyObject;
+                o["subscriber"] = JSONValue(sub);
+                o["cursor_seq"] = JSONValue(mb.ack(sub, seq, evId));
+                return jsonResponse(200, o);
+            }
+            catch (MailboxError e)
+            {
+                return errorResponse(400, e.msg);
+            }
+        }
+        if (path == "/api/mailbox/burst")
+        {
+            MailboxStore mb = { root: ctx.store.root };
+            auto active = ("active" in j && j["active"].type == JSONType.true_);
+            auto sub = ("subscriber" in j && j["subscriber"].type == JSONType.string) ? j["subscriber"].str : "";
+            auto reason = ("reason" in j && j["reason"].type == JSONType.string) ? j["reason"].str : "";
+            return jsonResponse(200, mb.setBurst(active, sub, reason).toJson());
+        }
+        if (path == "/api/commit-delta")
+        {
+            MailboxStore mb = { root: ctx.store.root };
+            try
+            {
+                auto deltaReq = CommitDeltaRequest.fromJson(j);
+                auto res = mb.commitDelta(deltaReq);
+                return jsonResponse(res.conflict ? 409 : 200, res.toJson());
+            }
+            catch (MailboxError e)
+            {
+                return errorResponse(e.code == "cas_conflict" ? 409 : 400, e.msg);
+            }
+        }
+        if (path == "/api/warning-policy/check")
+        {
+            auto policy = ("policy" in j && j["policy"].type == JSONType.string && j["policy"].str.length)
+                ? parseWarningPolicy(j["policy"].str)
+                : (("policy_path" in j && j["policy_path"].type == JSONType.string)
+                    ? loadWarningPolicyFile(j["policy_path"].str) : WarningPolicy.init);
+            BatchGateInput input;
+            input.compilerOutput = ("compiler_output" in j && j["compiler_output"].type == JSONType.string) ? j["compiler_output"].str : "";
+            input.toolchainHint = ("toolchain" in j && j["toolchain"].type == JSONType.string) ? j["toolchain"].str : "auto";
+            input.testExitCode = ("test_exit_code" in j && j["test_exit_code"].type == JSONType.integer) ? cast(int) j["test_exit_code"].integer : 0;
+            input.testFailed = ("test_failed" in j && j["test_failed"].type == JSONType.true_) || input.testExitCode != 0;
+            input.testOutput = ("test_output" in j && j["test_output"].type == JSONType.string) ? j["test_output"].str : "";
+            input.changelogNote = ("changelog_note" in j && j["changelog_note"].type == JSONType.string) ? j["changelog_note"].str : "";
+            input.strict = ("strict" in j && j["strict"].type == JSONType.true_);
+            if ("baseline_output" in j && j["baseline_output"].type == JSONType.string)
+                input.baseline = parseDiagnostics(j["baseline_output"].str, input.toolchainHint);
+            if ("changed_files" in j && j["changed_files"].type == JSONType.array)
+                foreach (cf; j["changed_files"].array)
+                    if (cf.type == JSONType.string)
+                        input.changedFiles ~= cf.str;
+            return jsonResponse(200, evaluateMicroBatch(policy, input).toJson());
+        }
+        if (path == "/api/warning-policy/explain")
+        {
+            auto policy = ("policy" in j && j["policy"].type == JSONType.string && j["policy"].str.length)
+                ? parseWarningPolicy(j["policy"].str)
+                : (("policy_path" in j && j["policy_path"].type == JSONType.string)
+                    ? loadWarningPolicyFile(j["policy_path"].str) : WarningPolicy.init);
+            auto text = ("output" in j && j["output"].type == JSONType.string) ? j["output"].str
+                : (("line" in j && j["line"].type == JSONType.string) ? j["line"].str : "");
+            auto hint = ("toolchain" in j && j["toolchain"].type == JSONType.string) ? j["toolchain"].str : "auto";
+            auto diags = parseDiagnostics(text, hint);
+            JSONValue arr = JSONValue.emptyArray;
+            foreach (ref d; diags)
+                arr.array ~= explainDiagnostic(policy, d).toJson();
+            JSONValue o = JSONValue.emptyObject;
+            o["policy"] = JSONValue(policy.name);
+            o["decisions"] = arr;
+            return jsonResponse(200, o);
         }
         if (path == "/api/message" || path == "/api/edit-event")
         {
@@ -455,9 +669,22 @@ private string queryParam(string query, string key, string defaultVal)
         if (eq < 0)
             continue;
         if (part[0 .. eq] == key)
-            return part[eq + 1 .. $];
+        {
+            try
+                return decodeComponent(part[eq + 1 .. $]);
+            catch (Exception)
+                return part[eq + 1 .. $];
+        }
     }
     return defaultVal;
+}
+
+private int parseQueryInt(string raw, int fallback)
+{
+    try
+        return to!int(raw);
+    catch (Exception)
+        return fallback;
 }
 
 private string jsonResponse(int code, JSONValue payload)
@@ -481,7 +708,7 @@ private string fileResponse(string path, string ctype)
 private string formatResponse(int code, string ctype, string body)
 {
     import std.format : format;
-    string status = code == 200 ? "OK" : (code == 404 ? "Not Found" : "Error");
+    string status = code == 200 ? "OK" : (code == 404 ? "Not Found" : (code == 409 ? "Conflict" : (code == 400 ? "Bad Request" : "Error")));
     return format("HTTP/1.1 %s %s\r\nContent-Type: %s\r\nContent-Length: %s\r\nConnection: close\r\n\r\n%s",
         code, status, ctype, body.length, body);
 }

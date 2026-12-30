@@ -293,13 +293,16 @@ string turnStatusPromptContract() @safe pure
     return buf.data.strip;
 }
 
-/// Combines user prompt text, optional skill routing envelope, and status contract.
-string buildPromptEnvelope(string promptText, string skillEnvelope, string statusContract) @safe pure
+/// Combines user prompt text, optional mailbox digest, skill routing envelope, and status contract.
+string buildPromptEnvelope(string promptText, string skillEnvelope, string statusContract, string mailboxDigest = "") @safe pure
 {
     string[] parts;
     auto p = promptText.strip;
     if (p.length)
         parts ~= p;
+    auto md = mailboxDigest.strip;
+    if (md.length)
+        parts ~= md;
     auto sk = skillEnvelope.strip;
     if (sk.length)
         parts ~= sk;

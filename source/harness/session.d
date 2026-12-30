@@ -1,5 +1,6 @@
 module harness.session;
 
+import harness.mailbox;
 import harness.mixr;
 import harness.models;
 import harness.skillrouter;
@@ -42,6 +43,7 @@ struct SessionControl
     Mixr* mixr;
     SkillRouterConfig skillRouter;
     bool autoRouteSkills = true;
+    bool autoInjectMailbox = true;
 
     void ensure()
     {
@@ -179,6 +181,25 @@ struct SessionControl
             }
         }
         turn["retrievedSkills"] = retrievedSkills;
+        string mailboxDigestEnvelope;
+        JSONValue mailboxDigestJson = JSONValue.emptyObject;
+        if (autoInjectMailbox)
+        {
+            try
+            {
+                MailboxStore mb = { root: store.root };
+                auto drained = mb.digest(nodeId, true);
+                if (drained.coalescedCount > 0)
+                {
+                    mailboxDigestEnvelope = drained.markdown;
+                    mailboxDigestJson = drained.toJson();
+                    turn["mailboxDigestEvents"] = JSONValue(cast(long) drained.coalescedCount);
+                }
+            }
+            catch (Exception)
+            {
+            }
+        }
         store.appendTurn(nodeId, turn);
         auto summary = clip(text, 80);
         store.setStatus(nodeId, NodeStatus.running, summary);
@@ -187,8 +208,13 @@ struct SessionControl
         auto res = turnResult(store, nodeId, turn);
         res["retrievedSkills"] = retrievedSkills;
         res["skillEnvelope"] = JSONValue(skillEnvelope);
+        if (mailboxDigestEnvelope.length)
+        {
+            res["mailboxDigest"] = mailboxDigestJson;
+            res["mailboxDigestEnvelope"] = JSONValue(mailboxDigestEnvelope);
+        }
         res["statusContract"] = JSONValue(statusContract);
-        res["effectivePrompt"] = JSONValue(buildPromptEnvelope(text, skillEnvelope, statusContract));
+        res["effectivePrompt"] = JSONValue(buildPromptEnvelope(text, skillEnvelope, statusContract, mailboxDigestEnvelope));
         return res;
     }
 

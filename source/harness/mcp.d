@@ -1,7 +1,9 @@
 module harness.mcp;
 
+import harness.mailbox;
 import harness.rpcframe;
 import harness.session;
+import harness.warning_policy;
 
 import std.json : JSONType, JSONValue, parseJSON;
 
@@ -107,6 +109,21 @@ private JSONValue toolsList()
     tools.array ~= tool("harness_complete",
         "Mark the open turn done with an optional canonical turnStatus and/or model replyText (extracting HARNESS_STATUS trailer).",
         `{"type":"object","properties":{"nodeId":{"type":"string"},"summary":{"type":"string"},"turnStatus":{"type":"string","enum":["needs_approval","needs_clarification","quota_limited","blocked","verification_failed","failed","needs_followup","needs_review","in_progress","waiting_external","completed","deferred","handoff"]},"replyText":{"type":"string"},"caller":{"type":"string"}},"required":["nodeId"],"additionalProperties":false}`);
+    tools.array ~= tool("harness_mailbox_subscribe",
+        "Cross-harness bridge: subscribe an external agent to a canonical filesystem path or iface:<id>.",
+        `{"type":"object","properties":{"subscriber":{"type":"string"},"object_id":{"type":"string"},"urgent_only":{"type":"boolean"}},"required":["subscriber","object_id"],"additionalProperties":false}`);
+    tools.array ~= tool("harness_mailbox_pull",
+        "Cross-harness targeted pull: fetch a coalesced digest for a subscriber (routine inner-loop injection stays native in the harness).",
+        `{"type":"object","properties":{"subscriber":{"type":"string"},"consume":{"type":"boolean"}},"required":["subscriber"],"additionalProperties":false}`);
+    tools.array ~= tool("harness_commit_delta",
+        "Cross-harness atomic commit_delta: write shared memory and fan out lean subscriber notifications in one WAL batch.",
+        `{"type":"object","properties":{"event_id":{"type":"string"},"object_id":{"type":"string"},"producer_agent":{"type":"string"},"op":{"type":"string"},"expected_version":{"type":"integer"},"line_delta":{"type":"object"},"interface_summary":{"type":"string"},"diff_ref":{"type":"string"},"summary":{"type":"string"},"invariants":{"type":"array","items":{"type":"string"}},"decisions":{"type":"array","items":{"type":"string"}},"artifact_refs":{"type":"array","items":{"type":"string"}},"delivery_mode":{"type":"string","enum":["latent","urgent"]},"origin":{"type":"string"},"reason":{"type":"string"},"wakeup_depth":{"type":"integer"},"max_wakeup_depth":{"type":"integer"}},"required":["object_id","producer_agent"],"additionalProperties":false}`);
+    tools.array ~= tool("harness_memory_get",
+        "Targeted deep-dive pull of a shared memory pool record by memory_ref or object_id.",
+        `{"type":"object","properties":{"memory_ref":{"type":"string"},"object_id":{"type":"string"},"version":{"type":"integer"}},"additionalProperties":false}`);
+    tools.array ~= tool("harness_warning_policy_check",
+        "Evaluate compiler/linter output and test status against a declarative KDL/JSON5 warning policy.",
+        `{"type":"object","properties":{"policy":{"type":"string"},"compiler_output":{"type":"string"},"toolchain":{"type":"string"},"test_exit_code":{"type":"integer"},"test_output":{"type":"string"},"baseline_output":{"type":"string"},"changelog_note":{"type":"string"},"strict":{"type":"boolean"}},"additionalProperties":false}`);
     JSONValue o = JSONValue.emptyObject;
     o["tools"] = tools;
     return o;
@@ -159,10 +176,74 @@ private JSONValue callTool(ref SessionControl sc, JSONValue params)
             payload = sc.complete(caller, argStr(args, "nodeId"), argStr(args, "summary"),
                 argStr(args, "turnStatus"), argStr(args, "replyText"));
             break;
+        case "harness_mailbox_subscribe":
+            {
+                MailboxStore mb = { root: sc.store.root };
+                auto obj = argStr(args, "object_id");
+                auto urgentOnly = ("urgent_only" in args && args["urgent_only"].type == JSONType.true_);
+                auto entries = mb.subscribe(argStr(args, "subscriber"), obj, urgentOnly);
+                payload = JSONValue.emptyObject;
+                payload["object_id"] = JSONValue(normalizeObjectId(obj));
+                JSONValue arr = JSONValue.emptyArray;
+                foreach (ref e; entries)
+                    arr.array ~= e.toJson();
+                payload["subscribers"] = arr;
+                break;
+            }
+        case "harness_mailbox_pull":
+            {
+                MailboxStore mb = { root: sc.store.root };
+                auto consume = ("consume" in args && args["consume"].type == JSONType.true_);
+                payload = mb.digest(argStr(args, "subscriber"), consume).toJson();
+                break;
+            }
+        case "harness_commit_delta":
+            {
+                MailboxStore mb = { root: sc.store.root };
+                auto req = CommitDeltaRequest.fromJson(args);
+                auto res = mb.commitDelta(req);
+                if (res.conflict)
+                    return toolError("cas_conflict: " ~ res.errorMessage);
+                payload = res.toJson();
+                break;
+            }
+        case "harness_memory_get":
+            {
+                MailboxStore mb = { root: sc.store.root };
+                auto target = argStr(args, "memory_ref", argStr(args, "object_id"));
+                auto ver = cast(long) argInt(args, "version", 0);
+                MemoryEntry entry;
+                if (!mb.getMemory(target, entry, ver))
+                    return toolError("not_found: no shared memory entry for " ~ target);
+                payload = entry.toJson();
+                break;
+            }
+        case "harness_warning_policy_check":
+            {
+                auto policyStr = argStr(args, "policy");
+                auto policy = policyStr.length ? parseWarningPolicy(policyStr) : WarningPolicy.init;
+                BatchGateInput input;
+                input.compilerOutput = argStr(args, "compiler_output");
+                input.toolchainHint = argStr(args, "toolchain", "auto");
+                input.testExitCode = argInt(args, "test_exit_code", 0);
+                input.testFailed = input.testExitCode != 0;
+                input.testOutput = argStr(args, "test_output");
+                input.changelogNote = argStr(args, "changelog_note");
+                input.strict = ("strict" in args && args["strict"].type == JSONType.true_);
+                auto baseOut = argStr(args, "baseline_output");
+                if (baseOut.length)
+                    input.baseline = parseDiagnostics(baseOut, input.toolchainHint);
+                payload = evaluateMicroBatch(policy, input).toJson();
+                break;
+            }
         default:
             return toolError("unknown tool " ~ name);
         }
         return toolOk(payload);
+    }
+    catch (MailboxError e)
+    {
+        return toolError(e.code ~ ": " ~ e.msg);
     }
     catch (SessionError e)
     {

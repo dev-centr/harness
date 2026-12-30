@@ -1,0 +1,263 @@
+= Filesystem Subscriber Mailbox & Atomic `commit_delta` Specification
+:toc: preamble
+:toclevels: 3
+
+This specification defines the cross-worker push-changelog protocol implemented by `dev-centr/harness`: a per-filesystem-object subscriber table, a shared memory pool, atomic `commit_delta` dual-writes with optimistic concurrency control (CAS), dual-mode delivery (latent coalesced digests vs. active urgent wakeups), and the deterministic micro-batch warning policy gate.
+
+== Motivation and Architecture
+
+Pull-based discovery forces isolated workers to re-read files and re-discover context that peers already computed. Pushing lean structured deltas (`line_delta`, `interface_summary`, `memory_ref`) on every mutation—coupled atomically with the shared memory pool—lets coworkers inherit verified state with zero extra model turns while keeping heavy artifacts out of inboxes.
+
+[mermaid]
+----
+flowchart LR
+  Producer["Producer Worker / Tool"] --> Commit["Atomic commit_delta\n(idempotency + CAS expected_version)"]
+  Commit --> WAL["Write-Ahead Log\n(wal.active.json + wal.jsonl)"]
+  WAL --> Mem["Shared Memory Pool\n(invariants, decisions, diff_ref)"]
+  WAL --> Sub["Subscriber Table\n(exact path / iface ID)"]
+  Sub --> Latent["Latent Inbox\n(coalesced digest at turn boundary)"]
+  Sub --> Urgent["Urgent Wakeup Gate\n(burst suspension + origin/reason + max_wakeup_depth)"]
+----
+
+== Layer Split
+
+The protocol deliberately separates the inner-loop hot path from operator tooling and external federation:
+
+[cols="1,2,2",options="header"]
+|===
+| Layer | Surface | Responsibility
+
+| **Harness native hot path** (0 extra model turns)
+| `source/harness/mailbox.d`, `source/harness/session.d`
+| Automatic `commit_delta`, CAS enforcement, subscriber routing, burst coalescing, and automatic `<mailbox_digest>` injection at turn boundaries inside `SessionControl.prompt`.
+
+| **CLI operator & script control plane**
+| `harness mailbox`, `harness commit-delta`, `harness warning-policy`
+| Human inspection, manual subscription or burst toggles, scripted hooks, inbox drain/ack, WAL inspection, and deterministic warning gate checks (`--json`).
+
+| **Thin MCP external bridge**
+| `harness mcp` (`harness_mailbox_subscribe`, `harness_mailbox_pull`, `harness_commit_delta`, `harness_memory_get`, `harness_warning_policy_check`)
+| Cross-harness federation and targeted deep-dive pulls only. External callers must not burn turns polling or acknowledging routine inner-loop events over MCP.
+|===
+
+== Canonical Object Identifiers
+
+Subscriptions and deltas bind to fine-grained identifiers:
+
+* **Filesystem path:** Normalized with forward slashes (`/`), leading `./` stripped, duplicate slashes collapsed, and trailing slash removed (for example, `source/harness/session.d`).
+* **Logical interface ID:** Prefixed with `iface:` (for example, `iface:session-control/v1`).
+
+Broad directory subscriptions are discouraged because a single edit to a hot directory triggers fan-out storms. Subscribe to exact files or exported interface IDs and rely on coalescing for bursts.
+
+== Event Schema
+
+Every inbox event emitted by `commit_delta` uses the following lean JSON structure:
+
+[source,json]
+----
+{
+  "event_id": "evt-session-prompt-v2",
+  "object_id": "source/harness/session.d",
+  "producer_agent": "worker-a",
+  "op": "interface_change",
+  "seq": 14,
+  "version": 2,
+  "expected_version": 1,
+  "line_delta": { "added": 18, "removed": 4 },
+  "interface_summary": "Added optional mailboxDigest parameter to buildPromptEnvelope",
+  "diff_ref": "git:diff/worker-a/step-2",
+  "memory_ref": "mem:source/harness/session.d@v2",
+  "delivery_mode": "urgent",
+  "origin": "worker-a",
+  "reason": "Breaking prompt envelope helper signature",
+  "wakeup_depth": 1,
+  "max_wakeup_depth": 3,
+  "coalesced_count": 1,
+  "wakeup_status": "delivered",
+  "at": "2026-12-30T06:00:00Z"
+}
+----
+
+=== Field Reference
+
+[cols="1,1,3",options="header"]
+|===
+| Field | Type | Semantics
+
+| `event_id`
+| string
+| Globally unique idempotency key. Re-submitting a committed `event_id` returns the prior commit result (`duplicate: true`) without re-applying state or re-notifying subscribers. Generated deterministically via SHA-256 prefix when omitted.
+
+| `object_id`
+| string
+| Canonical normalized filesystem path or `iface:<id>`.
+
+| `producer_agent`
+| string
+| Node ID or external caller ID that produced the mutation. By default (`include_self: false`), the producer is not fanned out to its own inbox.
+
+| `op`
+| string
+| One of `create`, `update`, `delete`, `interface_change`, `decision`, `invariant`.
+
+| `seq`
+| integer
+| Monotonically increasing global commit sequence number (`>= 1`).
+
+| `version`
+| integer
+| Monotonically increasing per-`object_id` version number (`>= 1`).
+
+| `expected_version`
+| integer
+| Optional optimistic concurrency control (CAS) precondition. Omit or set `-1` for unconditional commits; `0` asserts the object does not yet exist; `N >= 1` asserts current version equals `N`.
+
+| `line_delta`
+| object
+| Compact structural change count: `{ "added": int, "removed": int }`.
+
+| `interface_summary`
+| string
+| Short description of touched symbols, signatures, or contract changes.
+
+| `diff_ref`
+| string
+| Reference (commit SHA, patch path, or store ref) to the full diff. Full diffs never live inside inbox events.
+
+| `memory_ref`
+| string
+| Canonical pointer to the full shared memory pool record: `mem:<object_id>@v<version>`.
+
+| `delivery_mode`
+| string
+| `latent` (default, queued for coalesced digest) or `urgent` (requests active wakeup subject to gate checks).
+
+| `origin`
+| string
+| Originating node/agent for an urgent wakeup chain. Required when `delivery_mode` is `urgent`.
+
+| `reason`
+| string
+| Short human/machine rationale for an urgent wakeup. Required when `delivery_mode` is `urgent`.
+
+| `wakeup_depth`
+| integer
+| Current wakeup chain depth (`0` for root triggers).
+
+| `max_wakeup_depth`
+| integer
+| Hard recursion cap preventing runaway worker-to-worker wakeup loops (default `3`).
+
+| `coalesced_count`
+| integer
+| Number of raw events merged into this record during digest coalescing (`1` for raw events).
+
+| `wakeup_status`
+| string
+| Gate decision: `latent_queued`, `delivered`, `suspended_burst`, `depth_exceeded`, or `missing_origin_reason`.
+
+| `at`
+| string
+| UTC ISO-8601 timestamp.
+|===
+
+NOTE: Observed model/harness provenance remains separate from `producer_agent`. See link:who-produced-each-event.adoc[Who produced each event] for `producing_agent` and Git AI mapping rules.
+
+== Shared Memory Pool
+
+Full invariants, architectural decisions, rationale, and artifact references live in the shared memory pool so subscribers only pull deep context when needed:
+
+[source,json]
+----
+{
+  "object_id": "source/harness/session.d",
+  "memory_ref": "mem:source/harness/session.d@v2",
+  "version": 2,
+  "seq": 14,
+  "event_id": "evt-session-prompt-v2",
+  "producer_agent": "worker-a",
+  "op": "interface_change",
+  "line_delta": { "added": 18, "removed": 4 },
+  "interface_summary": "Added optional mailboxDigest parameter to buildPromptEnvelope",
+  "diff_ref": "git:diff/worker-a/step-2",
+  "summary": "Keep mailbox injection optional so existing callers stay unchanged",
+  "invariants": ["buildPromptEnvelope defaults mailboxDigest to empty string"],
+  "decisions": ["Inject digest before retrieved skills and status contract"],
+  "artifact_refs": ["docs/subscriber-mailbox-spec.adoc"],
+  "changelog_note": "Wired automatic mailbox digest injection into SessionControl.prompt",
+  "updated_at": "2026-12-30T06:00:00Z"
+}
+----
+
+Inbox events keep only lean routing and delta fields plus `memory_ref`. Subscribers pull the full record on demand via `harness mailbox memory`, `GET /api/mailbox/memory`, or MCP `harness_memory_get`.
+
+== Atomic `commit_delta` Semantics
+
+Shared-memory updates and subscriber inbox fan-out execute as one transactional batch stored under `<chat-root>/mailbox/`:
+
+[source,text]
+----
+mailbox/
+  subscribers.json          # per-object subscriber table + burst state
+  wal.jsonl                 # append-only transaction history (pending/committed/rolled_back)
+  wal.active.json           # in-flight rollback bundle while a commit executes
+  wakeups.jsonl             # recorded urgent wakeup triggers
+  memory/
+    index.json              # global seq, objectVersions map, committed event_id map
+    history.jsonl           # append-only versioned shared-memory records
+    entries/<safe-key>.json # latest shared-memory entry per object_id
+  inboxes/
+    <safe-key>.jsonl        # append-only lean inbox events per subscriber
+    <safe-key>.ack.json     # acked event IDs / sequence cursor
+----
+
+=== Transaction Steps
+
+1. **Validate:** Normalize `object_id`, validate `op` and `delivery_mode`, require `producer_agent`.
+2. **Idempotency check:** If `event_id` is already present in `memory/index.json`'s committed table, return the recorded `CommitDeltaResult` with `duplicate: true`.
+3. **Optimistic concurrency control (CAS):** If `expected_version >= 0` and `currentVersion != expected_version`, abort immediately with error code `cas_conflict` (HTTP `409 Conflict`) without modifying memory, sequence counters, or inboxes.
+4. **Prepare WAL:** Capture pre-image snapshots for `memory/index.json`, the target `memory/entries/<key>.json`, `memory/history.jsonl` byte length, `wakeups.jsonl` byte length, and each matched subscriber's inbox byte length. Persist `wal.active.json` atomically via `.tmp` + `rename` and append a `pending` line to `wal.jsonl`.
+5. **Apply batch:** Write the updated shared-memory entry atomically, append to `memory/history.jsonl`, append the lean event to each matched subscriber inbox, record any allowed urgent wakeups in `wakeups.jsonl`, and atomically update `memory/index.json`.
+6. **Commit WAL:** Append `committed` to `wal.jsonl` and remove `wal.active.json`.
+7. **Rollback on failure or recovery:** If any write fails mid-batch—or if `ensure()` finds a lingering `wal.active.json` from an interrupted process—restore pre-image files, truncate appended logs back to their recorded lengths, append `rolled_back` to `wal.jsonl`, and remove `wal.active.json`.
+
+== Dual-Mode Delivery & Coalescing
+
+=== Latent / Deferred Mode
+
+Latent events are appended to each matched subscriber's inbox and wait until that subscriber's next turn boundary (or explicit `digest`/`drain` call). During coalescing, multiple events for the same `(subscriber, object_id)` collapse into one entry:
+
+* `line_delta.added` and `line_delta.removed` are summed.
+* `seq` and `version` advance to the latest event in the group.
+* `interface_summary`, `diff_ref`, and `memory_ref` retain the latest non-empty value.
+* `coalesced_count` records how many raw events collapsed.
+* `delivery_mode` stays `urgent` if any raw event in the group was `urgent`.
+
+`SessionControl.prompt` drains unread events automatically and injects a compact `<mailbox_digest>` block into `effectivePrompt` before `<retrieved_skills>` and the `HARNESS_STATUS` contract.
+
+=== Active / Urgent Wakeup Mode
+
+Urgent events request immediate attention only when **all** of the following hold:
+
+1. **No active burst suppression:** Neither global burst mode nor the target subscriber's burst flag is active. When suppressed, the event stays queued with `wakeup_status: "suspended_burst"`.
+2. **Explicit provenance:** Both `origin` and `reason` are non-empty. Missing metadata keeps the event queued with `wakeup_status: "missing_origin_reason"`.
+3. **Depth bound:** `wakeup_depth < max_wakeup_depth` (default `3`). Exceeding the cap keeps the event queued with `wakeup_status: "depth_exceeded"`.
+
+When permitted, Harness records a wakeup entry in `wakeups.jsonl` with `depth = wakeup_depth + 1` and marks the inbox event `wakeup_status: "delivered"`.
+
+== Worker Micro-Batch Warning Policy Gate
+
+Warning suppression belongs in deterministic harness code (`source/harness/warning_policy.d`), never in model weights or post-training. Per-repo declarative KDL or JSON5 rules normalize compiler/linter output (`D/LDC/DMD`, `tsc`, `Biome`, `Cargo`) into `{code, file, line, message, severity}` and enforce:
+
+* **Batch-breaker aborts:** Test failures (`testExitCode != 0`), compiler errors, and `block`-matched warnings quarantine the micro-batch immediately instead of committing broken code.
+* **Allowlisted noise suppression:** Known benign warnings (such as pinned upstream deprecations) are filtered from the worker's next-turn prompt.
+* **Newly introduced warning detection:** Fingerprints absent from the baseline report are flagged as actionable even when global strictness is relaxed.
+* **Changelog coupling metadata:** Micro-batch evaluations track whether the repo changelog (`CHANGELOG.adoc` by default) or a `changelog_note` accompanied the batch, and optionally enforce `require_changelog`.
+
+== Related & Deferred Scope
+
+The following ideas discussed in the design notes are intentionally outside this module's scope:
+
+* **Upstream deprecation ledger (`.deprecations.kdl` / `.devcentr.kdl`):** Tracking deprecated upstream dependencies separately for `devcentr` visualization.
+* **Coarse-to-fine chained vector databases:** Two-tier summary-to-repo routing across multi-repo org workspaces.
+* **RAM-cached VFS and Vgraph overlays:** Speculative in-memory edit buffers flushed at sign-off checkpoints.
