@@ -548,7 +548,7 @@ int cmdSkills(string[] args)
 {
     if (args.length < 2)
     {
-        stderr.writeln("Usage: harness skills <sync|query|hook|audit> [options]");
+        stderr.writeln("Usage: harness skills <sync|query|hook|audit|register-consumer|check-install> [options]");
         return 1;
     }
     auto sub = args[1];
@@ -556,9 +556,9 @@ int cmdSkills(string[] args)
 
     SkillRouterConfig cfg;
     string[] skillsDirs;
-    string cachePath, text, workspace, format = "json";
+    string cachePath, text, workspace, format = "json", name, note, sharedDir;
     int top = 5;
-    bool force, noFastPath;
+    bool force, noFastPath, noRegisterConsumer;
 
     getopt(subArgs,
         "skills-dir", &skillsDirs,
@@ -568,7 +568,11 @@ int cmdSkills(string[] args)
         "top", &top,
         "workspace", &workspace,
         "no-fast-path", &noFastPath,
-        "format", &format);
+        "no-register-consumer", &noRegisterConsumer,
+        "format", &format,
+        "name", &name,
+        "note", &note,
+        "shared-dir", &sharedDir);
 
     cfg.skillsDirs = skillsDirs;
     cfg.cachePath = cachePath;
@@ -576,6 +580,7 @@ int cmdSkills(string[] args)
     cfg.topK = top > 0 ? top : 5;
     cfg.workspaceDir = workspace;
     cfg.noFastPath = noFastPath;
+    cfg.noRegisterConsumer = noRegisterConsumer;
 
     switch (sub)
     {
@@ -630,10 +635,44 @@ int cmdSkills(string[] args)
         foreach (ref d; idx.lastSync.duplicates)
             dupArr.array ~= d.toJson();
         outJson["duplicates"] = dupArr;
+        JSONValue cArr = JSONValue.emptyArray;
+        foreach (ref c; idx.lastSync.sharedConsumers)
+            cArr.array ~= c.toJson();
+        outJson["sharedConsumers"] = cArr;
         outJson["cachePath"] = JSONValue(idx.lastSync.cachePath);
         outJson["elapsedMs"] = JSONValue(idx.lastSync.elapsedMs);
         writeln(outJson.toPrettyString());
         return 0;
+
+    case "register-consumer":
+        if (!name.length)
+        {
+            stderr.writeln("Usage: harness skills register-consumer --name=<harness> [--note=\"...\"] [--shared-dir=...]");
+            return 1;
+        }
+        auto targetDir = sharedDir.length ? sharedDir : defaultSharedAgentsSkillsDir();
+        auto list = registerSharedConsumer(targetDir, name, note);
+        JSONValue outJson = JSONValue.emptyObject;
+        outJson["sharedDir"] = JSONValue(targetDir);
+        outJson["consumersFile"] = JSONValue(consumersFilePath(targetDir));
+        JSONValue cArr = JSONValue.emptyArray;
+        foreach (ref c; list)
+            cArr.array ~= c.toJson();
+        outJson["consumers"] = cArr;
+        writeln(outJson.toPrettyString());
+        return 0;
+
+    case "check-install":
+        if (!name.length && subArgs.length >= 2)
+            name = subArgs[1];
+        if (!name.length)
+        {
+            stderr.writeln("Usage: harness skills check-install --name=<skill> [--skills-dir=...] [--cache=...]");
+            return 1;
+        }
+        auto check = checkSkillInstall(name, cfg);
+        writeln(check.toJson().toPrettyString());
+        return check.allowed ? 0 : 2;
 
     default:
         stderr.writeln("Unknown skills subcommand: ", sub);
@@ -668,6 +707,8 @@ Commands:
   harness skills query --text="..." [--top=5] [--workspace=.] [--skills-dir=...] [--cache=...] [--no-fast-path] [--format=json|envelope]
   harness skills hook --format=cursor|claude|generic [--top=5] [--workspace=.] [--skills-dir=...] [--cache=...]
   harness skills audit [--skills-dir=...] [--cache=...] [--force]
+  harness skills register-consumer --name=<harness> [--note="..."] [--shared-dir=...]
+  harness skills check-install --name=<skill> [--skills-dir=...] [--cache=...]
   harness mcp <chat-root>
   harness acp <chat-root>
 `);

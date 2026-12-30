@@ -210,3 +210,69 @@ unittest
     assert(userWranglerWon, "User wrangler must win over native and shared_agents");
     assert(userWorkersKept, "User workers-custom must remain active");
 }
+
+unittest
+{
+    auto tmp = buildPath(tempDir, "harness-consumers-" ~ uniform(100_000, 999_999).to!string);
+    auto nativeDir = buildPath(tmp, "plugins", "cloudflare", "skills");
+    auto sharedDir = buildPath(tmp, ".agents", "skills");
+    auto cachePath = buildPath(tmp, "cache", "index.json");
+    mkdirRecurse(buildPath(nativeDir, "wrangler"));
+    mkdirRecurse(buildPath(sharedDir, "wrangler"));
+    write(buildPath(nativeDir, "wrangler", "SKILL.md"),
+        "---\nname: wrangler\ndescription: >-\n  Use when running wrangler CLI deploys.\n---\n\n# Wrangler\n");
+    write(buildPath(sharedDir, "wrangler", "SKILL.md"),
+        "---\nname: wrangler\ndescription: >-\n  Use when running wrangler CLI deploys.\n---\n\n# Wrangler\n");
+    scope (exit)
+        if (exists(tmp))
+            rmdirRecurse(tmp);
+
+    // 1. Register multiple consumers idempotently
+    registerSharedConsumer(sharedDir, "cursor", "Cursor Desktop");
+    registerSharedConsumer(sharedDir, "opencode", "OpenCode CLI");
+    registerSharedConsumer(sharedDir, "cursor", "Cursor Desktop + CLI");
+    auto consumers = readSharedConsumers(sharedDir);
+    assert(consumers.length == 2);
+    assert(consumers[0].name == "cursor");
+    assert(consumers[0].note == "Cursor Desktop + CLI");
+    assert(consumers[1].name == "opencode");
+
+    // 2. syncSkillIndex auto-signs devcentr-harness and emits consumer-aware suggestion
+    SkillRouterConfig cfg;
+    cfg.skillsDirs = [nativeDir, sharedDir];
+    cfg.cachePath = cachePath;
+    cfg.forceSync = true;
+    auto idx = syncSkillIndex(cfg);
+    assert(idx.lastSync.sharedConsumers.length == 3);
+
+    bool checkedSuggestion = false;
+    foreach (ref d; idx.lastSync.duplicates)
+    {
+        if (d.droppedSource == "shared_agents" && d.droppedName == "wrangler")
+        {
+            assert(d.suggestion.canFind("Do NOT delete"));
+            assert(d.suggestion.canFind("cursor"));
+            assert(d.suggestion.canFind("opencode"));
+            assert(d.suggestion.canFind("devcentr-harness"));
+            checkedSuggestion = true;
+        }
+    }
+    assert(checkedSuggestion, "Expected consumer-aware suggestion protecting shared_agents");
+
+    // 3. Refuse duplicate installs when already present in discovered roots
+    auto refused = checkSkillInstall("wrangler", cfg);
+    assert(!refused.allowed);
+    assert(refused.reason == "already_in_native");
+
+    // 4. Refuse duplicate installs with already_in_shared_agents when provided by shared_agents
+    SkillRouterConfig sharedOnlyCfg;
+    sharedOnlyCfg.skillsDirs = [sharedDir];
+    sharedOnlyCfg.cachePath = buildPath(tmp, "cache", "shared-index.json");
+    sharedOnlyCfg.forceSync = true;
+    auto sharedRefused = checkSkillInstall("wrangler", sharedOnlyCfg);
+    assert(!sharedRefused.allowed);
+    assert(sharedRefused.reason == "already_in_shared_agents");
+
+    auto allowed = checkSkillInstall("brand-new-skill", cfg);
+    assert(allowed.allowed);
+}

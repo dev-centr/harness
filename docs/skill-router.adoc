@@ -48,12 +48,30 @@ When multiple skill roots overlap (for example, `~/.agents/skills/` alongside na
 
 **User-authored skills are never suppressed** — they are treated as intentional surgical patches over upstream/plugin skills. Suppressed duplicates are excluded from `query`, `hook`, and `SessionControl.prompt`, and reported by `harness skills audit`.
 
+=== Shared consumer registry (`.consumers.kdl`) & refusing duplicate installs
+
+Shared folders like `~/.agents/skills/` are often read by multiple harnesses (Cursor, OpenCode, Codex, Claude Code, `dev-centr/harness`). Rather than suggesting deletion, harnesses sign their names inside `~/.agents/skills/.consumers.kdl`:
+
+[source,kdl]
+----
+consumer "cursor" {
+  note "Cursor Desktop"
+  signed_at "2026-12-30T05:58:00Z"
+}
+consumer "devcentr-harness" {
+  note "Reads shared skills and suppresses duplicates automatically"
+  signed_at "2026-12-30T05:58:00Z"
+}
+----
+
+`syncSkillIndex` auto-signs `devcentr-harness` when scanning a `shared_agents` root (skip with `--no-register-consumer`). When duplicates collide with `~/.agents/skills/`, `harness skills audit` warns **not** to delete the shared folder while active consumers are listed and recommends disabling the overlapping native plugin instead. Use `harness skills check-install --name=<skill>` to refuse installing a duplicate copy (exit code `2`) when a skill already exists.
+
 == CLI usage
 
 [source,sh]
 ----
 # Incremental sync (cold or warm)
-harness skills sync [--skills-dir=PATH] [--cache=PATH] [--force]
+harness skills sync [--skills-dir=PATH] [--cache=PATH] [--force] [--no-register-consumer]
 
 # Query and inspect routing tier + scores
 harness skills query --text="start the dev server on localhost" [--top=5] [--workspace=.] [--no-fast-path] [--format=json|envelope]
@@ -61,8 +79,14 @@ harness skills query --text="start the dev server on localhost" [--top=5] [--wor
 # Pre-prompt hook adapter (reads JSON on stdin, emits additionalContext JSON on stdout)
 harness skills hook --format=cursor|claude|generic [--top=5] [--workspace=.]
 
-# Audit duplicate skills across discovered roots
+# Audit duplicate skills across discovered roots (consumer-aware)
 harness skills audit [--skills-dir=PATH] [--cache=PATH] [--force]
+
+# Sign a harness into ~/.agents/skills/.consumers.kdl
+harness skills register-consumer --name=<harness> [--note="..."] [--shared-dir=PATH]
+
+# Refuse installing a duplicate copy if already provided by user/native/shared_agents
+harness skills check-install --name=<skill> [--skills-dir=PATH] [--cache=PATH]
 ----
 
 == Third-party harness hooks (0 extra LLM turns)

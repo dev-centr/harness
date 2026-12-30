@@ -51,16 +51,284 @@ int sourceRank(string sourceKind) @safe @nogc pure nothrow
     }
 }
 
-private string duplicateSuggestion(string keptSource, string droppedSource, string droppedName, string reason)
+struct SharedConsumer
+{
+    string name;
+    string note;
+    string signedAt;
+
+    JSONValue toJson() const
+    {
+        JSONValue o = JSONValue.emptyObject;
+        o["name"] = JSONValue(name);
+        o["note"] = JSONValue(note);
+        o["signedAt"] = JSONValue(signedAt);
+        return o;
+    }
+}
+
+struct InstallCheckResult
+{
+    string skillName;
+    bool allowed = true;
+    string reason = "not_installed";
+    string existingPath;
+    string existingSource;
+    string message;
+
+    JSONValue toJson() const
+    {
+        JSONValue o = JSONValue.emptyObject;
+        o["skillName"] = JSONValue(skillName);
+        o["allowed"] = JSONValue(allowed);
+        o["reason"] = JSONValue(reason);
+        o["existingPath"] = JSONValue(existingPath);
+        o["existingSource"] = JSONValue(existingSource);
+        o["message"] = JSONValue(message);
+        return o;
+    }
+}
+
+string defaultSharedAgentsSkillsDir()
+{
+    version (Windows)
+    {
+        auto profile = environment.get("USERPROFILE", "").strip;
+        if (profile.length)
+            return buildPath(profile, ".agents", "skills");
+    }
+    else
+    {
+        auto home = environment.get("HOME", "").strip;
+        if (home.length)
+            return buildPath(home, ".agents", "skills");
+    }
+    return buildPath(".agents", "skills");
+}
+
+string consumersFilePath(string sharedDir) @safe pure
+{
+    return buildPath(sharedDir, ".consumers.kdl");
+}
+
+SharedConsumer[] readSharedConsumers(string sharedDir)
+{
+    SharedConsumer[] list;
+    if (!sharedDir.length)
+        return list;
+    auto path = consumersFilePath(sharedDir);
+    if (!exists(path) || !isFile(path))
+        return list;
+    string raw;
+    try
+        raw = readText(path);
+    catch (Exception)
+        return list;
+
+    bool inBlock = false;
+    SharedConsumer cur;
+    foreach (origLine; raw.split('\n'))
+    {
+        auto line = origLine.strip;
+        if (!line.length || line.startsWith("//"))
+            continue;
+        if (!inBlock)
+        {
+            if (line.startsWith("consumer "))
+            {
+                auto rest = line["consumer ".length .. $].strip;
+                auto q1 = rest.indexOf('"');
+                if (q1 >= 0)
+                {
+                    auto after = rest[q1 + 1 .. $];
+                    auto q2 = after.indexOf('"');
+                    if (q2 >= 0)
+                    {
+                        cur = SharedConsumer.init;
+                        cur.name = after[0 .. q2];
+                        if (rest.canFind('{') && !rest.canFind('}'))
+                            inBlock = true;
+                        else if (cur.name.length)
+                            list ~= cur;
+                    }
+                }
+            }
+        }
+        else
+        {
+            if (line.startsWith("}"))
+            {
+                if (cur.name.length)
+                    list ~= cur;
+                cur = SharedConsumer.init;
+                inBlock = false;
+            }
+            else if (line.startsWith("note "))
+            {
+                cur.note = extractKdlQuoted(line["note ".length .. $].strip);
+            }
+            else if (line.startsWith("signed_at "))
+            {
+                cur.signedAt = extractKdlQuoted(line["signed_at ".length .. $].strip);
+            }
+        }
+    }
+    return list;
+}
+
+SharedConsumer[] registerSharedConsumer(string sharedDir, string consumerName, string note = "")
+{
+    import std.datetime : Clock;
+    import std.datetime.timezone : UTC;
+
+    auto name = consumerName.strip.toLower;
+    if (!sharedDir.length || !name.length)
+        return readSharedConsumers(sharedDir);
+    if (!exists(sharedDir))
+        mkdirRecurse(sharedDir);
+
+    auto existing = readSharedConsumers(sharedDir);
+    auto nowIso = Clock.currTime(UTC()).toISOString();
+    bool found = false;
+    foreach (ref c; existing)
+    {
+        if (c.name.toLower == name)
+        {
+            if (note.strip.length)
+                c.note = note.strip;
+            c.signedAt = nowIso;
+            found = true;
+            break;
+        }
+    }
+    if (!found)
+        existing ~= SharedConsumer(name, note.strip, nowIso);
+    existing.sort!((a, b) => a.name < b.name);
+
+    auto buf = appender!string;
+    buf ~= "// Shared agent skills consumer registry.\n";
+    buf ~= "// Agents MUST NOT suggest deleting ~/.agents/skills/ while active consumers are listed below.\n";
+    buf ~= "// Sign in with: harness skills register-consumer --name=<harness> [--note=\"...\"]\n\n";
+    foreach (ref c; existing)
+    {
+        buf ~= "consumer \"" ~ escapeKdlString(c.name) ~ "\" {\n";
+        if (c.note.length)
+            buf ~= "  note \"" ~ escapeKdlString(c.note) ~ "\"\n";
+        if (c.signedAt.length)
+            buf ~= "  signed_at \"" ~ escapeKdlString(c.signedAt) ~ "\"\n";
+        buf ~= "}\n";
+    }
+
+    auto path = consumersFilePath(sharedDir);
+    auto tmpPath = path ~ ".tmp";
+    write(tmpPath, buf.data);
+    rename(tmpPath, path);
+    return existing;
+}
+
+private string extractKdlQuoted(string s) @safe pure
+{
+    auto q1 = s.indexOf('"');
+    if (q1 < 0)
+        return s;
+    auto rest = s[q1 + 1 .. $];
+    auto q2 = rest.indexOf('"');
+    if (q2 < 0)
+        return rest;
+    return rest[0 .. q2];
+}
+
+private string escapeKdlString(string s) @safe pure
+{
+    auto buf = appender!string;
+    foreach (c; s)
+    {
+        if (c == '\\')
+            buf ~= "\\\\";
+        else if (c == '"')
+            buf ~= "\\\"";
+        else if (c == '\r' || c == '\n')
+            buf ~= ' ';
+        else
+            buf ~= c;
+    }
+    return buf.data;
+}
+
+private string duplicateSuggestion(
+    string keptSource,
+    string droppedSource,
+    string droppedName,
+    string reason,
+    const SharedConsumer[] sharedConsumers
+)
 {
     if (keptSource == "user")
         return "User skill overrides lower-precedence " ~ droppedSource ~
-            " copy (presumed surgical patch); remove redundant copy '" ~ droppedName ~ "' to save context budget.";
-    if (droppedSource == "shared_agents" && keptSource == "native")
-        return "Remove duplicate '" ~ droppedName ~ "' from ~/.agents/skills/ or disable the overlapping native plugin.";
+            " copy (presumed surgical patch); keep the user copy and avoid deleting shared ~/.agents/skills/ if other harnesses rely on it.";
+    if (droppedSource == "shared_agents")
+    {
+        if (sharedConsumers.length > 0)
+        {
+            string[] names;
+            foreach (ref c; sharedConsumers)
+                names ~= c.name;
+            return "Shared skill '" ~ droppedName ~ "' in ~/.agents/skills/ is actively used by [" ~
+                names.join(", ") ~ "]. Do NOT delete ~/.agents/skills/; disable the overlapping " ~
+                keptSource ~ " plugin instead (or rely on harness deduplication).";
+        }
+        return "Shared skill '" ~ droppedName ~ "' in ~/.agents/skills/ may be used by other harnesses (Cursor, OpenCode, Codex, Claude). Check ~/.agents/skills/.consumers.kdl and prefer disabling the overlapping " ~
+            keptSource ~ " plugin over deleting ~/.agents/skills/.";
+    }
     if (reason == "semantic_duplicate")
-        return "Near-identical skill detected across sources; keep one canonical copy and remove '" ~ droppedName ~ "'.";
-    return "Duplicate skill name '" ~ droppedName ~ "' detected across sources; remove the redundant " ~ droppedSource ~ " copy.";
+        return "Near-identical skill detected across sources; keep one canonical copy and disable the redundant " ~ droppedSource ~ " source.";
+    return "Duplicate skill name '" ~ droppedName ~ "' detected across sources; disable or remove the redundant " ~ droppedSource ~ " copy.";
+}
+
+InstallCheckResult checkSkillInstall(string skillName, const ref SkillRouterConfig cfg)
+{
+    InstallCheckResult res;
+    res.skillName = skillName.strip;
+    if (!res.skillName.length)
+    {
+        res.allowed = false;
+        res.reason = "empty_name";
+        res.message = "Skill name is required.";
+        return res;
+    }
+    auto idx = syncSkillIndex(cfg);
+    auto target = res.skillName.toLower;
+    foreach (ref s; idx.skills)
+    {
+        if (s.name.toLower == target)
+        {
+            res.allowed = false;
+            res.existingPath = s.path;
+            res.existingSource = s.sourceKind;
+            res.reason = "already_in_" ~ s.sourceKind;
+            res.message = "Refusing to install duplicate skill '" ~ res.skillName ~
+                "': already provided by " ~ s.sourceKind ~ " at " ~ s.path ~ ".";
+            return res;
+        }
+    }
+    // Also check dropped exact-name duplicates in shared_agents just in case
+    foreach (ref d; idx.lastSync.duplicates)
+    {
+        if (d.droppedName.toLower == target)
+        {
+            res.allowed = false;
+            res.existingPath = d.droppedPath;
+            res.existingSource = d.droppedSource;
+            res.reason = "already_in_" ~ d.droppedSource;
+            res.message = "Refusing to install duplicate skill '" ~ res.skillName ~
+                "': already provided by " ~ d.droppedSource ~ " at " ~ d.droppedPath ~ ".";
+            return res;
+        }
+    }
+    res.allowed = true;
+    res.reason = "not_installed";
+    res.message = "Skill '" ~ res.skillName ~ "' is not installed in any discovered root.";
+    return res;
 }
 
 string skillVectorsPath(string cachePath) @safe pure
@@ -76,6 +344,7 @@ struct SkillRouterConfig
     string workspaceDir;
     bool noFastPath;
     bool forceSync;
+    bool noRegisterConsumer;
     string embedEndpoint;
     string embedModel = "nomic-embed-text";
 }
@@ -185,6 +454,7 @@ struct SyncStats
     string[] reindexedNames;
     string[] removedNames;
     DuplicateSkillReport[] duplicates;
+    SharedConsumer[] sharedConsumers;
     string cachePath;
     double elapsedMs = 0.0;
 
@@ -202,6 +472,10 @@ struct SyncStats
         foreach (ref d; duplicates)
             dupArr.array ~= d.toJson();
         o["duplicates"] = dupArr;
+        JSONValue cArr = JSONValue.emptyArray;
+        foreach (ref c; sharedConsumers)
+            cArr.array ~= c.toJson();
+        o["sharedConsumers"] = cArr;
         o["cachePath"] = JSONValue(cachePath);
         o["elapsedMs"] = JSONValue(elapsedMs);
         return o;
@@ -438,11 +712,41 @@ SkillIndex syncSkillIndex(const ref SkillRouterConfig cfg)
     size_t[string] seenIdx;
     CachedSkill[] nextSkills;
     DuplicateSkillReport[] exactDuplicates;
+    SharedConsumer[] sharedConsumers;
+    bool[string] seenConsumers;
     SyncStats stats;
     stats.cachePath = cachePath;
     bool dirty = !loadedCache || !exists(cachePath) || !exists(vecPath);
     bool vectorsLoaded = false;
     float[][] existingVectors;
+
+    // Discover & auto-sign active shared_agents roots BEFORE generating duplicate suggestions
+    foreach (root; roots)
+    {
+        if (!exists(root) || !isDir(root))
+            continue;
+        if (classifySkillSource(root) == "shared_agents")
+        {
+            SharedConsumer[] rootConsumers;
+            if (!cfg.noRegisterConsumer)
+            {
+                try
+                    rootConsumers = registerSharedConsumer(root, "devcentr-harness", "Reads shared skills and suppresses duplicates automatically");
+                catch (Exception)
+                    rootConsumers = readSharedConsumers(root);
+            }
+            else
+                rootConsumers = readSharedConsumers(root);
+            foreach (ref c; rootConsumers)
+            {
+                if (c.name !in seenConsumers)
+                {
+                    seenConsumers[c.name] = true;
+                    sharedConsumers ~= c;
+                }
+            }
+        }
+    }
 
     void ensureExistingVectorsLoaded()
     {
@@ -571,7 +875,7 @@ SkillIndex syncSkillIndex(const ref SkillRouterConfig cfg)
                         candidate.name, candidate.path, candidate.sourceKind,
                         current.name, current.path, current.sourceKind,
                         "same_name", 1.0, sameContent,
-                        duplicateSuggestion(candidate.sourceKind, current.sourceKind, current.name, "same_name")
+                        duplicateSuggestion(candidate.sourceKind, current.sourceKind, current.name, "same_name", sharedConsumers)
                     );
                     nextSkills[*pExistIdx] = candidate;
                     if (!isFromCache)
@@ -589,7 +893,7 @@ SkillIndex syncSkillIndex(const ref SkillRouterConfig cfg)
                         current.name, current.path, current.sourceKind,
                         candidate.name, candidate.path, candidate.sourceKind,
                         "same_name", 1.0, sameContent,
-                        duplicateSuggestion(current.sourceKind, candidate.sourceKind, candidate.name, "same_name")
+                        duplicateSuggestion(current.sourceKind, candidate.sourceKind, candidate.name, "same_name", sharedConsumers)
                     );
                 }
                 continue;
@@ -687,7 +991,7 @@ SkillIndex syncSkillIndex(const ref SkillRouterConfig cfg)
                         nextSkills[loserIdx].name, nextSkills[loserIdx].path, nextSkills[loserIdx].sourceKind,
                         "semantic_duplicate", sim,
                         nextSkills[keeperIdx].sha256 == nextSkills[loserIdx].sha256,
-                        duplicateSuggestion(nextSkills[keeperIdx].sourceKind, nextSkills[loserIdx].sourceKind, nextSkills[loserIdx].name, "semantic_duplicate")
+                        duplicateSuggestion(nextSkills[keeperIdx].sourceKind, nextSkills[loserIdx].sourceKind, nextSkills[loserIdx].name, "semantic_duplicate", sharedConsumers)
                     );
                     if (loserIdx == i)
                         break;
@@ -708,6 +1012,7 @@ SkillIndex syncSkillIndex(const ref SkillRouterConfig cfg)
             supCount++;
     stats.suppressed = supCount;
     stats.duplicates = allDuplicates;
+    stats.sharedConsumers = sharedConsumers;
     stats.elapsedMs = elapsedMsSince(t0);
 
     SkillIndex idx;
