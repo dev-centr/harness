@@ -39,6 +39,15 @@ On every `sync` or `query`:
 * **Tier 0 (`synonym_fast_path`, `vectorRan: false`):** IDF-weighted search across pre-generated cached tokens, skill name parts, description words, and cached synonyms. Exact literals (`rundock`, `help.kdl`, `git-ai#2399`, `/AskTheCouncil`, `UPPER_SNAKE` env vars) and strong synonym hits short-circuit immediately without computing or scanning vectors.
 * **Tier 1 (`hybrid_vector`, `vectorRan: true`):** Deterministic 512-dim signed hashed subword/stem/bigram projection (same algorithm as `chat-atlas`, zero external dependencies) blended with Tier-0 lexical scores and workspace file-type boosts (`dub.sdl`, `antora-playbook.yml`, `package.json`, `installer.kdl`). Optionally calls an HTTP `/v1/embeddings` endpoint when `HARNESS_EMBED_ENDPOINT` is set (outside `minimal` / `ProtorpcNoNetwork` builds).
 
+=== Duplicate suppression (`user > native > shared_agents`)
+
+When multiple skill roots overlap (for example, `~/.agents/skills/` alongside native plugin skills), `syncSkillIndex` deduplicates in two stages:
+
+1. **Exact-name collisions** across roots keep the highest-precedence copy (`user` > `native` > `shared_agents`).
+2. **Semantic-aggregate collisions** compare across different source kinds and suppress the lower-precedence copy when `sha256` matches identically **or** both `cosine >= 0.90` and description+name token Jaccard `>= 0.60`.
+
+**User-authored skills are never suppressed** — they are treated as intentional surgical patches over upstream/plugin skills. Suppressed duplicates are excluded from `query`, `hook`, and `SessionControl.prompt`, and reported by `harness skills audit`.
+
 == CLI usage
 
 [source,sh]
@@ -51,6 +60,9 @@ harness skills query --text="start the dev server on localhost" [--top=5] [--wor
 
 # Pre-prompt hook adapter (reads JSON on stdin, emits additionalContext JSON on stdout)
 harness skills hook --format=cursor|claude|generic [--top=5] [--workspace=.]
+
+# Audit duplicate skills across discovered roots
+harness skills audit [--skills-dir=PATH] [--cache=PATH] [--force]
 ----
 
 == Third-party harness hooks (0 extra LLM turns)

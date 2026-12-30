@@ -491,7 +491,7 @@ int cmdSkills(string[] args)
 {
     if (args.length < 2)
     {
-        stderr.writeln("Usage: harness skills <sync|query|hook> [options]");
+        stderr.writeln("Usage: harness skills <sync|query|hook|audit> [options]");
         return 1;
     }
     auto sub = args[1];
@@ -558,6 +558,26 @@ int cmdSkills(string[] args)
         writeln(outJson.toString());
         return 0;
 
+    case "audit":
+        auto idx = syncSkillIndex(cfg);
+        size_t activeCount = 0;
+        foreach (ref s; idx.skills)
+            if (!s.suppressed)
+                activeCount++;
+        JSONValue outJson = JSONValue.emptyObject;
+        outJson["total"] = JSONValue(idx.lastSync.total);
+        outJson["active"] = JSONValue(activeCount);
+        outJson["suppressed"] = JSONValue(idx.lastSync.suppressed);
+        outJson["duplicateCount"] = JSONValue(idx.lastSync.duplicates.length);
+        JSONValue dupArr = JSONValue.emptyArray;
+        foreach (ref d; idx.lastSync.duplicates)
+            dupArr.array ~= d.toJson();
+        outJson["duplicates"] = dupArr;
+        outJson["cachePath"] = JSONValue(idx.lastSync.cachePath);
+        outJson["elapsedMs"] = JSONValue(idx.lastSync.elapsedMs);
+        writeln(outJson.toPrettyString());
+        return 0;
+
     default:
         stderr.writeln("Unknown skills subcommand: ", sub);
         return 1;
@@ -589,6 +609,7 @@ Commands:
   harness skills sync [--skills-dir=...] [--cache=...] [--force]
   harness skills query --text="..." [--top=5] [--workspace=.] [--skills-dir=...] [--cache=...] [--no-fast-path] [--format=json|envelope]
   harness skills hook --format=cursor|claude|generic [--top=5] [--workspace=.] [--skills-dir=...] [--cache=...]
+  harness skills audit [--skills-dir=...] [--cache=...] [--force]
   harness mcp <chat-root>
   harness acp <chat-root>
 `);

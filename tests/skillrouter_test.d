@@ -119,3 +119,94 @@ unittest
     assert(cursorHook["continue"].boolean == true);
     assert(cursorHook["additionalContext"].str.canFind("service-manager"));
 }
+
+unittest
+{
+    auto tmp = buildPath(tempDir, "harness-skilldup-" ~ uniform(100_000, 999_999).to!string);
+    auto userDir = buildPath(tmp, "user-skills");
+    auto nativeDir = buildPath(tmp, "plugins", "cloudflare", "skills");
+    auto sharedDir = buildPath(tmp, ".agents", "skills");
+    auto cachePath = buildPath(tmp, "cache", "index.json");
+    mkdirRecurse(userDir);
+    mkdirRecurse(nativeDir);
+    mkdirRecurse(sharedDir);
+    scope (exit)
+        if (exists(tmp))
+            rmdirRecurse(tmp);
+
+    void writeSkill(string base, string name, string content)
+    {
+        auto dir = buildPath(base, name);
+        mkdirRecurse(dir);
+        write(buildPath(dir, "SKILL.md"), content);
+    }
+
+    // 1. Exact same-name across native and shared_agents -> native wins
+    writeSkill(nativeDir, "wrangler",
+        "---\nname: wrangler\ndescription: >-\n  Use when running wrangler CLI deploys, KV, R2, D1, or Workers configs.\n---\n\n# Wrangler\n");
+    writeSkill(sharedDir, "wrangler",
+        "---\nname: wrangler\ndescription: >-\n  Use when running wrangler CLI deploys, KV, R2, D1, or Workers configs.\n---\n\n# Wrangler\n");
+
+    // 2. Semantic duplicate with different names across native and shared_agents -> shared_agents suppressed
+    auto workersText = "Use when building Cloudflare Workers durable state, queues, alarms, WebSockets, SQLite storage, and wrangler bindings.";
+    writeSkill(nativeDir, "workers-guide",
+        "---\nname: workers-guide\ndescription: >-\n  " ~ workersText ~ "\n---\n\n# Workers Guide\n");
+    writeSkill(sharedDir, "cf-workers-guide",
+        "---\nname: cf-workers-guide\ndescription: >-\n  " ~ workersText ~ "\n---\n\n# Workers Guide\n");
+
+    // Verify native > shared_agents
+    SkillRouterConfig cfg1;
+    cfg1.skillsDirs = [sharedDir, nativeDir];
+    cfg1.cachePath = cachePath;
+    cfg1.forceSync = true;
+    auto idx1 = syncSkillIndex(cfg1);
+
+    bool foundSameName = false;
+    bool foundSemantic = false;
+    foreach (ref d; idx1.lastSync.duplicates)
+    {
+        if (d.reason == "same_name" && d.keptName == "wrangler" &&
+            d.keptSource == "native" && d.droppedSource == "shared_agents")
+            foundSameName = true;
+        if (d.reason == "semantic_duplicate" && d.keptName == "workers-guide" &&
+            d.droppedName == "cf-workers-guide" && d.keptSource == "native" &&
+            d.droppedSource == "shared_agents" && d.similarity >= SemanticDuplicateThreshold)
+            foundSemantic = true;
+    }
+    assert(foundSameName, "Expected native wrangler to beat shared_agents copy");
+    assert(foundSemantic, "Expected semantic duplicate cf-workers-guide to be suppressed");
+    assert(idx1.lastSync.suppressed >= 1);
+
+    auto q1 = routeSkills("durable state queues alarms websockets wrangler bindings", cfg1);
+    foreach (ref m; q1.matches)
+        assert(m.name != "cf-workers-guide", "Suppressed duplicate must not appear in matches");
+
+    auto h1 = runSkillHook(`{"prompt":"durable state queues alarms websockets"}`, "cursor", cfg1);
+    assert(!h1["additionalContext"].str.canFind("cf-workers-guide"));
+
+    // 3. Surgical user patch: user skill overrides native on same name AND is NEVER suppressed on semantic collision
+    writeSkill(userDir, "wrangler",
+        "---\nname: wrangler\ndescription: >-\n  Use when running custom patched wrangler CLI deploys, KV, R2, D1, or Workers configs.\n---\n\n# Patched Wrangler\n");
+    writeSkill(userDir, "workers-custom",
+        "---\nname: workers-custom\ndescription: >-\n  " ~ workersText ~ "\n---\n\n# Workers Guide\n");
+
+    SkillRouterConfig cfg2;
+    cfg2.skillsDirs = [userDir, nativeDir, sharedDir];
+    cfg2.cachePath = cachePath;
+    cfg2.forceSync = true;
+    auto idx2 = syncSkillIndex(cfg2);
+
+    bool userWranglerWon = false;
+    bool userWorkersKept = false;
+    foreach (ref s; idx2.skills)
+    {
+        if (s.name == "wrangler" && s.sourceKind == "user" && !s.suppressed)
+            userWranglerWon = true;
+        if (s.name == "workers-custom")
+            assert(!s.suppressed, "User skill must never be suppressed");
+        if (s.name == "workers-custom" && s.sourceKind == "user" && !s.suppressed)
+            userWorkersKept = true;
+    }
+    assert(userWranglerWon, "User wrangler must win over native and shared_agents");
+    assert(userWorkersKept, "User workers-custom must remain active");
+}

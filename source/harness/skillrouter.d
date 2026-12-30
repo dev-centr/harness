@@ -16,12 +16,52 @@ import std.process : environment;
 import std.string : indexOf, strip, toLower;
 
 enum uint SkillEmbedDim = 512;
-enum int SkillCacheVersion = 2;
+enum int SkillCacheVersion = 3;
 enum uint SkillVectorsMagic = 0x534B5631U; // "SKV1"
 enum double FastPathThreshold = 4.5;
 enum double HybridMinScore = 1.2;
+enum double SemanticDuplicateThreshold = 0.90;
+enum double SemanticJaccardThreshold = 0.60;
 enum size_t MaxTokensPerSkill = 96;
 enum size_t MaxSynonymsPerSkill = 128;
+
+string classifySkillSource(string dirOrPath) @safe pure
+{
+    auto p = dirOrPath.toLower;
+    if (p.canFind("/.agents/skills") || p.canFind("\\.agents\\skills"))
+        return "shared_agents";
+    if (p.canFind("/plugins/") || p.canFind("\\plugins\\") ||
+        p.canFind("/builtin/") || p.canFind("\\builtin\\"))
+        return "native";
+    return "user";
+}
+
+int sourceRank(string sourceKind) @safe @nogc pure nothrow
+{
+    switch (sourceKind)
+    {
+    case "user":
+        return 3;
+    case "native":
+        return 2;
+    case "shared_agents":
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+private string duplicateSuggestion(string keptSource, string droppedSource, string droppedName, string reason)
+{
+    if (keptSource == "user")
+        return "User skill overrides lower-precedence " ~ droppedSource ~
+            " copy (presumed surgical patch); remove redundant copy '" ~ droppedName ~ "' to save context budget.";
+    if (droppedSource == "shared_agents" && keptSource == "native")
+        return "Remove duplicate '" ~ droppedName ~ "' from ~/.agents/skills/ or disable the overlapping native plugin.";
+    if (reason == "semantic_duplicate")
+        return "Near-identical skill detected across sources; keep one canonical copy and remove '" ~ droppedName ~ "'.";
+    return "Duplicate skill name '" ~ droppedName ~ "' detected across sources; remove the redundant " ~ droppedSource ~ " copy.";
+}
 
 string skillVectorsPath(string cachePath) @safe pure
 {
@@ -44,6 +84,8 @@ struct CachedSkill
 {
     string name;
     string path;
+    string sourceKind = "user";
+    bool suppressed = false;
     long mtimeHnsecs;
     ulong size;
     string sha256;
@@ -57,6 +99,8 @@ struct CachedSkill
         JSONValue o = JSONValue.emptyObject;
         o["name"] = JSONValue(name);
         o["path"] = JSONValue(path);
+        o["sourceKind"] = JSONValue(sourceKind);
+        o["suppressed"] = JSONValue(suppressed);
         o["mtimeHnsecs"] = JSONValue(mtimeHnsecs);
         o["size"] = JSONValue(size);
         o["sha256"] = JSONValue(sha256);
@@ -71,6 +115,10 @@ struct CachedSkill
         CachedSkill s;
         s.name = jsonStr(j, "name");
         s.path = jsonStr(j, "path");
+        s.sourceKind = jsonStr(j, "sourceKind");
+        if (!s.sourceKind.length)
+            s.sourceKind = classifySkillSource(s.path);
+        s.suppressed = jsonBool(j, "suppressed");
         s.mtimeHnsecs = jsonLong(j, "mtimeHnsecs");
         s.size = jsonUlong(j, "size");
         s.sha256 = jsonStr(j, "sha256");
@@ -81,14 +129,62 @@ struct CachedSkill
     }
 }
 
+struct DuplicateSkillReport
+{
+    string keptName;
+    string keptPath;
+    string keptSource;
+    string droppedName;
+    string droppedPath;
+    string droppedSource;
+    string reason; // "same_name" | "semantic_duplicate"
+    double similarity = 1.0;
+    bool identicalContent;
+    string suggestion;
+
+    JSONValue toJson() const
+    {
+        JSONValue o = JSONValue.emptyObject;
+        o["keptName"] = JSONValue(keptName);
+        o["keptPath"] = JSONValue(keptPath);
+        o["keptSource"] = JSONValue(keptSource);
+        o["droppedName"] = JSONValue(droppedName);
+        o["droppedPath"] = JSONValue(droppedPath);
+        o["droppedSource"] = JSONValue(droppedSource);
+        o["reason"] = JSONValue(reason);
+        o["similarity"] = JSONValue(similarity);
+        o["identicalContent"] = JSONValue(identicalContent);
+        o["suggestion"] = JSONValue(suggestion);
+        return o;
+    }
+
+    static DuplicateSkillReport fromJson(const ref JSONValue j)
+    {
+        DuplicateSkillReport r;
+        r.keptName = jsonStr(j, "keptName");
+        r.keptPath = jsonStr(j, "keptPath");
+        r.keptSource = jsonStr(j, "keptSource");
+        r.droppedName = jsonStr(j, "droppedName");
+        r.droppedPath = jsonStr(j, "droppedPath");
+        r.droppedSource = jsonStr(j, "droppedSource");
+        r.reason = jsonStr(j, "reason");
+        r.similarity = jsonDouble(j, "similarity", 1.0);
+        r.identicalContent = jsonBool(j, "identicalContent");
+        r.suggestion = jsonStr(j, "suggestion");
+        return r;
+    }
+}
+
 struct SyncStats
 {
     size_t total;
     size_t reindexed;
     size_t unchanged;
     size_t removed;
+    size_t suppressed;
     string[] reindexedNames;
     string[] removedNames;
+    DuplicateSkillReport[] duplicates;
     string cachePath;
     double elapsedMs = 0.0;
 
@@ -99,8 +195,13 @@ struct SyncStats
         o["reindexed"] = JSONValue(reindexed);
         o["unchanged"] = JSONValue(unchanged);
         o["removed"] = JSONValue(removed);
+        o["suppressed"] = JSONValue(suppressed);
         o["reindexedNames"] = toJsonStringArray(reindexedNames);
         o["removedNames"] = toJsonStringArray(removedNames);
+        JSONValue dupArr = JSONValue.emptyArray;
+        foreach (ref d; duplicates)
+            dupArr.array ~= d.toJson();
+        o["duplicates"] = dupArr;
         o["cachePath"] = JSONValue(cachePath);
         o["elapsedMs"] = JSONValue(elapsedMs);
         return o;
@@ -235,13 +336,48 @@ string[] defaultSkillDirs()
     {
         auto profile = environment.get("USERPROFILE", "").strip;
         if (profile.length)
+        {
+            // Native plugin skill dirs (rank 2: overrides shared ~/.agents/skills, overridden by user skills)
+            auto pluginsRoot = buildPath(profile, ".gemini", "config", "plugins");
+            if (exists(pluginsRoot) && isDir(pluginsRoot))
+            {
+                try
+                {
+                    foreach (de; dirEntries(pluginsRoot, SpanMode.shallow))
+                    {
+                        if (de.isDir)
+                            addIfExists(buildPath(de.name, "skills"));
+                    }
+                }
+                catch (Exception)
+                {
+                }
+            }
             addIfExists(buildPath(profile, ".agents", "skills"));
+        }
     }
     else
     {
         auto home = environment.get("HOME", "").strip;
         if (home.length)
+        {
+            auto pluginsRoot = buildPath(home, ".gemini", "config", "plugins");
+            if (exists(pluginsRoot) && isDir(pluginsRoot))
+            {
+                try
+                {
+                    foreach (de; dirEntries(pluginsRoot, SpanMode.shallow))
+                    {
+                        if (de.isDir)
+                            addIfExists(buildPath(de.name, "skills"));
+                    }
+                }
+                catch (Exception)
+                {
+                }
+            }
             addIfExists(buildPath(home, ".agents", "skills"));
+        }
     }
 
     return dirs;
@@ -257,6 +393,7 @@ SkillIndex syncSkillIndex(const ref SkillRouterConfig cfg)
 
     CachedSkill[string] existing;
     size_t[string] existingPos;
+    DuplicateSkillReport[] cachedDuplicates;
     size_t prevCount = 0;
     bool loadedCache = false;
     if (!cfg.forceSync && exists(cachePath) && exists(vecPath))
@@ -279,6 +416,11 @@ SkillIndex syncSkillIndex(const ref SkillRouterConfig cfg)
                     }
                     idxPos++;
                 }
+                if ("duplicates" in parsed && parsed["duplicates"].type == JSONType.array)
+                {
+                    foreach (dupItem; parsed["duplicates"].array)
+                        cachedDuplicates ~= DuplicateSkillReport.fromJson(dupItem);
+                }
                 prevCount = idxPos;
                 loadedCache = true;
             }
@@ -287,13 +429,15 @@ SkillIndex syncSkillIndex(const ref SkillRouterConfig cfg)
         {
             existing.clear();
             existingPos.clear();
+            cachedDuplicates = null;
             prevCount = 0;
             loadedCache = false;
         }
     }
 
-    bool[string] seenOnDisk;
+    size_t[string] seenIdx;
     CachedSkill[] nextSkills;
+    DuplicateSkillReport[] exactDuplicates;
     SyncStats stats;
     stats.cachePath = cachePath;
     bool dirty = !loadedCache || !exists(cachePath) || !exists(vecPath);
@@ -333,8 +477,7 @@ SkillIndex syncSkillIndex(const ref SkillRouterConfig cfg)
             if (!exists(skillFile) || !isFile(skillFile))
                 continue;
             auto folderName = baseName(dirPath);
-            if (folderName in seenOnDisk)
-                continue;
+            auto srcKind = classifySkillSource(skillFile);
 
             long mtime = 0;
             ulong sz = 0;
@@ -344,9 +487,10 @@ SkillIndex syncSkillIndex(const ref SkillRouterConfig cfg)
                 sz = getSize(skillFile);
             }
             catch (Exception)
-            {
                 continue;
-            }
+
+            CachedSkill candidate;
+            bool isFromCache = false;
 
             if (!cfg.forceSync)
             {
@@ -354,72 +498,119 @@ SkillIndex syncSkillIndex(const ref SkillRouterConfig cfg)
                 {
                     if (prev.path == skillFile && prev.mtimeHnsecs == mtime && prev.size == sz)
                     {
-                        seenOnDisk[prev.name] = true;
-                        nextSkills ~= *prev;
-                        stats.unchanged++;
-                        continue;
+                        candidate = *prev;
+                        candidate.sourceKind = srcKind;
+                        candidate.suppressed = false;
+                        isFromCache = true;
                     }
                 }
             }
 
-            string raw;
-            try
-                raw = readText(skillFile);
-            catch (Exception)
-                continue;
-
-            auto digest = sha256Of(cast(const(ubyte)[]) raw);
-            auto hashHex = toHexString!(LetterCase.lower)(digest).idup;
-
-            string parsedName, parsedDesc, bodyText;
-            parseSkillFrontmatter(raw, folderName, parsedName, parsedDesc, bodyText);
-            if (!parsedName.length)
-                parsedName = folderName;
-            if (parsedName in seenOnDisk)
-                continue;
-
-            if (!cfg.forceSync)
+            if (!isFromCache)
             {
-                if (auto prev = parsedName in existing)
+                string raw;
+                try
+                    raw = readText(skillFile);
+                catch (Exception)
+                    continue;
+
+                auto digest = sha256Of(cast(const(ubyte)[]) raw);
+                auto hashHex = toHexString!(LetterCase.lower)(digest).idup;
+
+                string parsedName, parsedDesc, bodyText;
+                parseSkillFrontmatter(raw, folderName, parsedName, parsedDesc, bodyText);
+                if (!parsedName.length)
+                    parsedName = folderName;
+
+                if (!cfg.forceSync)
                 {
-                    if (prev.sha256 == hashHex)
+                    if (auto prev = parsedName in existing)
                     {
-                        CachedSkill updated = *prev;
-                        updated.path = skillFile;
-                        updated.mtimeHnsecs = mtime;
-                        updated.size = sz;
-                        seenOnDisk[updated.name] = true;
-                        nextSkills ~= updated;
-                        stats.unchanged++;
-                        dirty = true;
-                        continue;
+                        if (prev.sha256 == hashHex)
+                        {
+                            candidate = *prev;
+                            candidate.path = skillFile;
+                            candidate.sourceKind = srcKind;
+                            candidate.suppressed = false;
+                            candidate.mtimeHnsecs = mtime;
+                            candidate.size = sz;
+                            isFromCache = true;
+                            if (prev.path != skillFile || prev.mtimeHnsecs != mtime || prev.size != sz)
+                                dirty = true;
+                        }
                     }
+                }
+
+                if (!isFromCache)
+                {
+                    candidate.name = parsedName;
+                    candidate.path = skillFile;
+                    candidate.sourceKind = srcKind;
+                    candidate.suppressed = false;
+                    candidate.mtimeHnsecs = mtime;
+                    candidate.size = sz;
+                    candidate.sha256 = hashHex;
+                    candidate.description = parsedDesc;
+                    candidate.tokens = extractSkillTokens(parsedName, parsedDesc, bodyText);
+                    candidate.synonyms = extractSkillSynonyms(parsedName, parsedDesc, bodyText);
+                    candidate.vector = embedSkillText(buildEmbedText(candidate), endpoint, cfg.embedModel);
                 }
             }
 
-            CachedSkill built;
-            built.name = parsedName;
-            built.path = skillFile;
-            built.mtimeHnsecs = mtime;
-            built.size = sz;
-            built.sha256 = hashHex;
-            built.description = parsedDesc;
-            built.tokens = extractSkillTokens(parsedName, parsedDesc, bodyText);
-            built.synonyms = extractSkillSynonyms(parsedName, parsedDesc, bodyText);
-            auto embedInput = buildEmbedText(built);
-            built.vector = embedSkillText(embedInput, endpoint, cfg.embedModel);
+            // Stage 1: Exact-name collision across roots (user > native > shared_agents)
+            if (auto pExistIdx = candidate.name in seenIdx)
+            {
+                auto current = nextSkills[*pExistIdx];
+                auto curRank = sourceRank(current.sourceKind);
+                auto incRank = sourceRank(candidate.sourceKind);
+                bool sameContent = current.sha256 == candidate.sha256;
 
-            seenOnDisk[built.name] = true;
-            nextSkills ~= built;
-            stats.reindexed++;
-            stats.reindexedNames ~= built.name;
-            dirty = true;
+                if (incRank > curRank)
+                {
+                    exactDuplicates ~= DuplicateSkillReport(
+                        candidate.name, candidate.path, candidate.sourceKind,
+                        current.name, current.path, current.sourceKind,
+                        "same_name", 1.0, sameContent,
+                        duplicateSuggestion(candidate.sourceKind, current.sourceKind, current.name, "same_name")
+                    );
+                    nextSkills[*pExistIdx] = candidate;
+                    if (!isFromCache)
+                    {
+                        stats.reindexed++;
+                        stats.reindexedNames ~= candidate.name;
+                    }
+                    else
+                        stats.unchanged++;
+                    dirty = true;
+                }
+                else
+                {
+                    exactDuplicates ~= DuplicateSkillReport(
+                        current.name, current.path, current.sourceKind,
+                        candidate.name, candidate.path, candidate.sourceKind,
+                        "same_name", 1.0, sameContent,
+                        duplicateSuggestion(current.sourceKind, candidate.sourceKind, candidate.name, "same_name")
+                    );
+                }
+                continue;
+            }
+
+            seenIdx[candidate.name] = nextSkills.length;
+            nextSkills ~= candidate;
+            if (isFromCache)
+                stats.unchanged++;
+            else
+            {
+                stats.reindexed++;
+                stats.reindexedNames ~= candidate.name;
+                dirty = true;
+            }
         }
     }
 
     foreach (oldName, _; existing)
     {
-        if (oldName !in seenOnDisk)
+        if (oldName !in seenIdx)
         {
             stats.removed++;
             stats.removedNames ~= oldName;
@@ -431,6 +622,7 @@ SkillIndex syncSkillIndex(const ref SkillRouterConfig cfg)
     nextSkills.sort!((a, b) => a.name < b.name);
     stats.total = nextSkills.length;
 
+    DuplicateSkillReport[] allDuplicates;
     if (dirty)
     {
         ensureExistingVectorsLoaded();
@@ -446,12 +638,76 @@ SkillIndex syncSkillIndex(const ref SkillRouterConfig cfg)
                     continue;
                 }
             }
-            // Fallback if vectors.bin was missing/corrupt
             s.vector = embedSkillText(buildEmbedText(s), endpoint, cfg.embedModel);
         }
-        saveSkillCacheAtomic(cachePath, nextSkills);
+
+        // Reset suppression flags before Stage 2 semantic-aggregate pass
+        foreach (ref s; nextSkills)
+            s.suppressed = false;
+        allDuplicates = exactDuplicates.dup;
+
+        bool[string] distinctSources;
+        foreach (ref s; nextSkills)
+            distinctSources[s.sourceKind] = true;
+
+        // Stage 2: Semantic-aggregate duplicate check across different sources
+        if (distinctSources.length > 1)
+        {
+            for (size_t i = 0; i < nextSkills.length; i++)
+            {
+                if (nextSkills[i].suppressed)
+                    continue;
+                for (size_t j = i + 1; j < nextSkills.length; j++)
+                {
+                    if (nextSkills[j].suppressed)
+                        continue;
+                    if (nextSkills[i].sourceKind == nextSkills[j].sourceKind)
+                        continue;
+                    bool identical = (nextSkills[i].sha256 == nextSkills[j].sha256);
+                    auto sim = identical ? 1.0 : cosineSim(nextSkills[i].vector, nextSkills[j].vector);
+                    auto jac = identical ? 1.0 : descriptionJaccard(nextSkills[i], nextSkills[j]);
+                    if (!identical && (sim < SemanticDuplicateThreshold || jac < SemanticJaccardThreshold))
+                        continue;
+
+                    auto ri = sourceRank(nextSkills[i].sourceKind);
+                    auto rj = sourceRank(nextSkills[j].sourceKind);
+                    if (ri == rj)
+                        continue;
+
+                    size_t keeperIdx = ri > rj ? i : j;
+                    size_t loserIdx = ri > rj ? j : i;
+
+                    // Surgical user-patch protection: never suppress a user skill
+                    if (nextSkills[loserIdx].sourceKind == "user")
+                        continue;
+
+                    nextSkills[loserIdx].suppressed = true;
+                    allDuplicates ~= DuplicateSkillReport(
+                        nextSkills[keeperIdx].name, nextSkills[keeperIdx].path, nextSkills[keeperIdx].sourceKind,
+                        nextSkills[loserIdx].name, nextSkills[loserIdx].path, nextSkills[loserIdx].sourceKind,
+                        "semantic_duplicate", sim,
+                        nextSkills[keeperIdx].sha256 == nextSkills[loserIdx].sha256,
+                        duplicateSuggestion(nextSkills[keeperIdx].sourceKind, nextSkills[loserIdx].sourceKind, nextSkills[loserIdx].name, "semantic_duplicate")
+                    );
+                    if (loserIdx == i)
+                        break;
+                }
+            }
+        }
+
+        saveSkillCacheAtomic(cachePath, nextSkills, allDuplicates);
+    }
+    else
+    {
+        allDuplicates = cachedDuplicates.length ? cachedDuplicates : exactDuplicates;
     }
 
+    size_t supCount = 0;
+    foreach (ref s; nextSkills)
+        if (s.suppressed)
+            supCount++;
+    stats.suppressed = supCount;
+    stats.duplicates = allDuplicates;
     stats.elapsedMs = elapsedMsSince(t0);
 
     SkillIndex idx;
@@ -520,6 +776,11 @@ RouteResult routeSkills(string query, const ref SkillRouterConfig cfg)
 
     foreach (i, ref s; idx.skills)
     {
+        if (s.suppressed)
+        {
+            scores[i] = Scored(i, -1.0, 0.0, -1.0, null);
+            continue;
+        }
         bool[string] tokSet;
         bool[string] nameSet;
         bool[string] descSet;
@@ -596,7 +857,7 @@ RouteResult routeSkills(string query, const ref SkillRouterConfig cfg)
         scores.sort!((a, b) => a.finalScore > b.finalScore);
         foreach (ref sc; scores)
         {
-            if (res.matches.length >= cast(size_t) topK || sc.finalScore < 1.5)
+            if (res.matches.length >= cast(size_t) topK || sc.finalScore < 1.5 || idx.skills[sc.idx].suppressed)
                 break;
             auto s = idx.skills[sc.idx];
             res.matches ~= SkillMatch(s.name, s.path, s.description, sc.finalScore, "synonym_fast_path", sc.matched);
@@ -633,6 +894,11 @@ RouteResult routeSkills(string query, const ref SkillRouterConfig cfg)
 
     foreach (ref sc; scores)
     {
+        if (idx.skills[sc.idx].suppressed)
+        {
+            sc.finalScore = -1.0;
+            continue;
+        }
         auto cos = cosineSim(qVec, idx.skills[sc.idx].vector);
         if (cos < 0.0)
             cos = 0.0;
@@ -642,7 +908,7 @@ RouteResult routeSkills(string query, const ref SkillRouterConfig cfg)
 
     foreach (ref sc; scores)
     {
-        if (res.matches.length >= cast(size_t) topK || sc.finalScore < HybridMinScore)
+        if (res.matches.length >= cast(size_t) topK || sc.finalScore < HybridMinScore || idx.skills[sc.idx].suppressed)
             break;
         auto s = idx.skills[sc.idx];
         res.matches ~= SkillMatch(s.name, s.path, s.description, sc.finalScore, "hybrid_vector", sc.matched);
@@ -1004,7 +1270,7 @@ float[][] loadSkillVectors(string cachePath, size_t expectedCount)
     }
 }
 
-private void saveSkillCacheAtomic(string cachePath, const CachedSkill[] skills)
+private void saveSkillCacheAtomic(string cachePath, const CachedSkill[] skills, const DuplicateSkillReport[] duplicates)
 {
     auto parent = dirName(cachePath);
     if (parent.length && !exists(parent))
@@ -1039,6 +1305,10 @@ private void saveSkillCacheAtomic(string cachePath, const CachedSkill[] skills)
     foreach (ref s; skills)
         arr.array ~= s.toJson();
     root["skills"] = arr;
+    JSONValue dupArr = JSONValue.emptyArray;
+    foreach (ref d; duplicates)
+        dupArr.array ~= d.toJson();
+    root["duplicates"] = dupArr;
 
     auto tmpPath = cachePath ~ ".tmp";
     write(tmpPath, root.toString() ~ "\n");
@@ -1295,6 +1565,32 @@ private string buildEmbedText(const ref CachedSkill s)
         buf ~= s.synonyms.join(" ");
     }
     return buf.data;
+}
+
+private double descriptionJaccard(const ref CachedSkill a, const ref CachedSkill b)
+{
+    bool[string] setA;
+    bool[string] setB;
+    foreach (t; splitTerms(a.name))
+        if (t.length >= 2 && !isStopword(t))
+            setA[t] = true;
+    foreach (t; splitTerms(a.description))
+        if (t.length >= 2 && !isStopword(t))
+            setA[t] = true;
+    foreach (t; splitTerms(b.name))
+        if (t.length >= 2 && !isStopword(t))
+            setB[t] = true;
+    foreach (t; splitTerms(b.description))
+        if (t.length >= 2 && !isStopword(t))
+            setB[t] = true;
+    if (!setA.length || !setB.length)
+        return 0.0;
+    size_t inter = 0;
+    foreach (k, _; setA)
+        if (k in setB)
+            inter++;
+    size_t uni = setA.length + setB.length - inter;
+    return uni ? cast(double) inter / cast(double) uni : 0.0;
 }
 
 private string[] extractQueryTokens(string q)
@@ -1621,6 +1917,34 @@ private ulong jsonUlong(const ref JSONValue j, string key)
             return cast(ulong) j[key].integer;
     }
     return 0;
+}
+
+private bool jsonBool(const ref JSONValue j, string key)
+{
+    if (j.type == JSONType.object && key in j)
+    {
+        auto t = j[key].type;
+        if (t == JSONType.true_)
+            return true;
+        if (t == JSONType.false_)
+            return false;
+    }
+    return false;
+}
+
+private double jsonDouble(const ref JSONValue j, string key, double fallback = 0.0)
+{
+    if (j.type == JSONType.object && key in j)
+    {
+        auto t = j[key].type;
+        if (t == JSONType.float_)
+            return j[key].floating;
+        if (t == JSONType.integer)
+            return cast(double) j[key].integer;
+        if (t == JSONType.uinteger)
+            return cast(double) j[key].uinteger;
+    }
+    return fallback;
 }
 
 private string[] jsonStrArray(const ref JSONValue j, string key)
