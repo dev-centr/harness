@@ -10,6 +10,7 @@ import harness.rt;
 import protorpc.router : connect;
 import harness.server;
 import harness.session;
+import harness.skillrouter;
 import harness.store;
 import harness.styleprofile;
 
@@ -87,6 +88,8 @@ int main(string[] args)
         return cmdRpcServe(args);
     case "rpc-call":
         return cmdRpcCall(args);
+    case "skills":
+        return cmdSkills(args);
     default:
         printUsage();
         return 1;
@@ -484,6 +487,83 @@ int cmdRpcCall(string[] args)
     }
 }
 
+int cmdSkills(string[] args)
+{
+    if (args.length < 2)
+    {
+        stderr.writeln("Usage: harness skills <sync|query|hook> [options]");
+        return 1;
+    }
+    auto sub = args[1];
+    auto subArgs = args[1 .. $];
+
+    SkillRouterConfig cfg;
+    string[] skillsDirs;
+    string cachePath, text, workspace, format = "json";
+    int top = 5;
+    bool force, noFastPath;
+
+    getopt(subArgs,
+        "skills-dir", &skillsDirs,
+        "cache", &cachePath,
+        "force", &force,
+        "text", &text,
+        "top", &top,
+        "workspace", &workspace,
+        "no-fast-path", &noFastPath,
+        "format", &format);
+
+    cfg.skillsDirs = skillsDirs;
+    cfg.cachePath = cachePath;
+    cfg.forceSync = force;
+    cfg.topK = top > 0 ? top : 5;
+    cfg.workspaceDir = workspace;
+    cfg.noFastPath = noFastPath;
+
+    switch (sub)
+    {
+    case "sync":
+        auto idx = syncSkillIndex(cfg);
+        writeln(idx.lastSync.toJson().toPrettyString());
+        return 0;
+
+    case "query":
+        if (!text.length && subArgs.length >= 2)
+            text = subArgs[1];
+        if (!text.length)
+        {
+            stderr.writeln("Usage: harness skills query --text=\"...\" [--top=5] [--workspace=.] [--skills-dir=...] [--cache=...] [--no-fast-path] [--format=json|envelope]");
+            return 1;
+        }
+        auto res = routeSkills(text, cfg);
+        if (format == "envelope")
+            writeln(res.envelope);
+        else
+            writeln(res.toJson().toPrettyString());
+        return 0;
+
+    case "hook":
+        import std.array : appender;
+        auto buf = appender!string;
+        char[4096] chunk = void;
+        while (!stdin.eof)
+        {
+            auto s = stdin.rawRead(chunk[]);
+            if (!s.length)
+                break;
+            buf ~= s;
+        }
+        auto hookFmt = format == "json" ? "generic" : format;
+        auto outJson = runSkillHook(buf.data, hookFmt, cfg);
+        writeln(outJson.toString());
+        return 0;
+
+    default:
+        stderr.writeln("Unknown skills subcommand: ", sub);
+        return 1;
+    }
+}
+
 void printUsage()
 {
     writeln(`harness — DevCentr actor-model harness (D + tgc)
@@ -506,6 +586,9 @@ Commands:
   harness rpc-serve <chat-root> --listen=<pipe://...|unix://...|tcp://...|grpc://...>
   harness rpc-call --endpoint=<auto://...|pipe://...|unix://...|tcp://...|grpc://...> --method=health|graph|spawn|status|message [...]
   harness route <chat-root> --node=... [--hint=...]
+  harness skills sync [--skills-dir=...] [--cache=...] [--force]
+  harness skills query --text="..." [--top=5] [--workspace=.] [--skills-dir=...] [--cache=...] [--no-fast-path] [--format=json|envelope]
+  harness skills hook --format=cursor|claude|generic [--top=5] [--workspace=.] [--skills-dir=...] [--cache=...]
   harness mcp <chat-root>
   harness acp <chat-root>
 `);

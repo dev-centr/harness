@@ -2,6 +2,7 @@ module harness.session;
 
 import harness.mixr;
 import harness.models;
+import harness.skillrouter;
 import harness.store;
 import harness.styleprofile;
 import harness.waitgraph;
@@ -38,6 +39,8 @@ struct SessionControl
 {
     ChatStore store;
     Mixr* mixr;
+    SkillRouterConfig skillRouter;
+    bool autoRouteSkills = true;
 
     void ensure()
     {
@@ -151,11 +154,38 @@ struct SessionControl
         turn["idempotencyKey"] = JSONValue(idempotencyKey);
         turn["line"] = JSONValue(lineNo);
         turn["at"] = JSONValue(utcNow());
+
+        JSONValue retrievedSkills = JSONValue.emptyArray;
+        string skillEnvelope;
+        if (autoRouteSkills)
+        {
+            try
+            {
+                auto routed = routeSkills(text, skillRouter);
+                foreach (ref m; routed.matches)
+                {
+                    JSONValue item = JSONValue.emptyObject;
+                    item["name"] = JSONValue(m.name);
+                    item["path"] = JSONValue(m.path);
+                    item["score"] = JSONValue(m.score);
+                    item["tier"] = JSONValue(m.tier);
+                    retrievedSkills.array ~= item;
+                }
+                skillEnvelope = routed.envelope;
+            }
+            catch (Exception)
+            {
+            }
+        }
+        turn["retrievedSkills"] = retrievedSkills;
         store.appendTurn(nodeId, turn);
         auto summary = clip(text, 80);
         store.setStatus(nodeId, NodeStatus.running, summary);
         note(who, "prompt", nodeId, turnId, summary);
-        return turnResult(store, nodeId, turn);
+        auto res = turnResult(store, nodeId, turn);
+        res["retrievedSkills"] = retrievedSkills;
+        res["skillEnvelope"] = JSONValue(skillEnvelope);
+        return res;
     }
 
     JSONValue steer(string caller, string nodeId, string text)

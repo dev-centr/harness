@@ -1,0 +1,9 @@
+= Cached Synonym & Per-Skill Incremental Vector Skill Router
+
+Added a zero-extra-turn, two-tier local skill router (`source/harness/skillrouter.d`) with per-skill incremental caching:
+
+* **Per-skill incremental split cache** (`index.json` synonym/metadata store + `index.json.vectors.bin` packed little-endian `float32` vector store under `AgentWorkspace/cache/skill-router/` on Windows or `$XDG_CACHE_HOME/dev-centr/skill-router/` on POSIX): compares `(path, mtimeHnsecs, size)` first and SHA-256 on change, rebuilding cached synonyms and 512-dim dense vectors only for modified or new skills and pruning removed ones atomically. Warm syncs and Tier-0 queries never load `vectors.bin`.
+* **Tier 0 fast path (`synonym_fast_path`)**: IDF-weighted search across pre-generated cached synonyms (headings, bold phrases, stems, and dev-domain expansions) and exact literal tokens (`rundock`, `help.kdl`, flags, slash commands, env vars). High-confidence hits short-circuit before running vector queries (`vectorRan: false`).
+* **Tier 1 hybrid fallback (`hybrid_vector`)**: Zero-dependency 512-dim signed hashed subword/stem/bigram embeddings blended with lexical scores and workspace file-type boosts (`dub.sdl`, `antora-playbook.yml`, `package.json`, `installer.kdl`).
+* **CLI & session integration**: Added `harness skills sync|query|hook` (`--format=cursor|claude|generic`) in `source/harness/app.d`, wired automatic `retrievedSkills` / `skillEnvelope` routing into `SessionControl.prompt` (`source/harness/session.d`), and documented hook configs in `docs/skill-router.adoc`.
+* **Tests**: Added `tests/skillrouter_test.d` covering cold build, warm sync, per-skill invalidation, pruning, Tier-0 short-circuit, Tier-1 fallback, and Cursor/Claude hook adapters.
