@@ -47,7 +47,7 @@ struct ParsedTurnStatus
     string cleanText;
 }
 
-private immutable TurnStatusSpec[11] CATALOG = [
+private immutable TurnStatusSpec[13] CATALOG = [
     TurnStatusSpec(
         TurnStatus.needsApproval,
         "needs_approval",
@@ -71,6 +71,17 @@ private immutable TurnStatusSpec[11] CATALOG = [
         "#7dd3fc"
     ),
     TurnStatusSpec(
+        TurnStatus.quotaLimited,
+        "quota_limited",
+        "Quota limited",
+        "Model, API, or usage quota/rate limit reached; paused until reset or rerouted to another model/harness.",
+        "attention",
+        NodeStatus.blocked,
+        true,
+        "gauge",
+        "#f97316"
+    ),
+    TurnStatusSpec(
         TurnStatus.blocked,
         "blocked",
         "Blocked",
@@ -80,6 +91,28 @@ private immutable TurnStatusSpec[11] CATALOG = [
         true,
         "ban",
         "#e87a7a"
+    ),
+    TurnStatusSpec(
+        TurnStatus.verificationFailed,
+        "verification_failed",
+        "Verification failed",
+        "Build, test, lint, or verification check failed (bug/regression); needs a fix or investigation.",
+        "attention",
+        NodeStatus.failed,
+        true,
+        "bug",
+        "#f43f5e"
+    ),
+    TurnStatusSpec(
+        TurnStatus.failed,
+        "failed",
+        "Failed (error)",
+        "Major/unrecoverable runtime error (tool crash, malformed command, invalid state, or aborted execution).",
+        "terminal",
+        NodeStatus.failed,
+        true,
+        "x",
+        "#e05a5a"
     ),
     TurnStatusSpec(
         TurnStatus.needsFollowup,
@@ -126,17 +159,6 @@ private immutable TurnStatusSpec[11] CATALOG = [
         "#5cc8d7"
     ),
     TurnStatusSpec(
-        TurnStatus.failed,
-        "failed",
-        "Failed",
-        "Unrecoverable error or failed verification that could not be self-repaired.",
-        "terminal",
-        NodeStatus.failed,
-        true,
-        "x",
-        "#e05a5a"
-    ),
-    TurnStatusSpec(
         TurnStatus.completed,
         "completed",
         "Completed",
@@ -171,13 +193,13 @@ private immutable TurnStatusSpec[11] CATALOG = [
     ),
 ];
 
-/// Returns all 11 canonical turn statuses in triage priority order.
+/// Returns all 13 canonical turn statuses in triage priority order.
 immutable(TurnStatusSpec[]) turnStatusCatalog() @safe pure nothrow
 {
     return CATALOG[];
 }
 
-/// Strictly parses one of the 11 canonical snake_case status identifiers.
+/// Strictly parses one of the 13 canonical snake_case status identifiers.
 bool tryParseTurnStatus(string raw, out TurnStatus result) @safe pure
 {
     auto norm = raw.strip.toLower;
@@ -201,8 +223,14 @@ bool tryParseTurnStatus(string raw, out TurnStatus result) @safe pure
     case "waiting_external":
         result = TurnStatus.waitingExternal;
         return true;
+    case "quota_limited":
+        result = TurnStatus.quotaLimited;
+        return true;
     case "blocked":
         result = TurnStatus.blocked;
+        return true;
+    case "verification_failed":
+        result = TurnStatus.verificationFailed;
         return true;
     case "deferred":
         result = TurnStatus.deferred;

@@ -29,7 +29,7 @@ unittest
 {
     // 1. Catalog completeness and strict parsing.
     auto cat = turnStatusCatalog();
-    assert(cat.length == 11);
+    assert(cat.length == 13);
 
     auto contract = turnStatusPromptContract();
     assert(contract.canFind(turnStatusWirePrefix));
@@ -44,6 +44,14 @@ unittest
         assert(contract.canFind(spec.id));
     }
 
+    // Specific projections & icon keys for quota_limited and verification_failed.
+    assert(turnStatusSpec(TurnStatus.quotaLimited).icon == "gauge");
+    assert(nodeStatusFor(TurnStatus.quotaLimited) == NodeStatus.blocked);
+    assert(awaitingUserFor(TurnStatus.quotaLimited));
+    assert(turnStatusSpec(TurnStatus.verificationFailed).icon == "bug");
+    assert(nodeStatusFor(TurnStatus.verificationFailed) == NodeStatus.failed);
+    assert(awaitingUserFor(TurnStatus.verificationFailed));
+
     TurnStatus bad;
     assert(!tryParseTurnStatus("not_a_real_status", bad));
     assert(bad == TurnStatus.none);
@@ -56,7 +64,7 @@ unittest
     assert(env.canFind(turnStatusWirePrefix));
 
     auto payload = turnStatusCatalogPayload();
-    assert(payload["statuses"].array.length == 11);
+    assert(payload["statuses"].array.length == 13);
     assert(payload["wirePrefix"].str == turnStatusWirePrefix);
 }
 
@@ -94,6 +102,21 @@ unittest
     auto r5 = extractTurnStatus(unknown);
     assert(!r5.found);
     assert(r5.cleanText == unknown);
+
+    // quota_limited and verification_failed extract cleanly.
+    auto quota = "Hit the hourly usage cap.\nHARNESS_STATUS: {\"status\":\"quota_limited\",\"reason\":\"Resets at 06:00\"}";
+    auto r6 = extractTurnStatus(quota);
+    assert(r6.found);
+    assert(r6.status == TurnStatus.quotaLimited);
+    assert(r6.reason == "Resets at 06:00");
+    assert(r6.cleanText == "Hit the hourly usage cap.");
+
+    auto vfail = "Unit test assertion failed.\nHARNESS_STATUS: {\"status\":\"verification_failed\",\"reason\":\"parser_test line 42\"}";
+    auto r7 = extractTurnStatus(vfail);
+    assert(r7.found);
+    assert(r7.status == TurnStatus.verificationFailed);
+    assert(r7.reason == "parser_test line 42");
+    assert(r7.cleanText == "Unit test assertion failed.");
 }
 
 unittest
@@ -139,6 +162,15 @@ unittest
     auto future = Clock.currTime(UTC()) + hours(72);
     assert(te.fadeOpacity(node, future) == 1.0);
 
+    // quota_limited and verification_failed also stay visible (no temporal fade).
+    auto qNode = sc.store.setTurnStatus(taskId, TurnStatus.quotaLimited, "Usage cap hit");
+    assert(qNode.status == NodeStatus.blocked && qNode.awaitingUser);
+    assert(te.fadeOpacity(qNode, future) == 1.0);
+
+    auto vNode = sc.store.setTurnStatus(taskId, TurnStatus.verificationFailed, "2 unit tests failed");
+    assert(vNode.status == NodeStatus.failed && vNode.awaitingUser);
+    assert(te.fadeOpacity(vNode, future) == 1.0);
+
     // in_progress closes the open turn so a follow-up prompt succeeds without 409 conflict.
     sc.prompt("coordinator", taskId, "Go with Option A", "");
     auto wipRes = sc.complete("coordinator", taskId, "Patched race; running checks", "in_progress", "");
@@ -162,7 +194,7 @@ unittest
     auto listResp = handleRequest(ctx, "GET /api/statuses HTTP/1.1\r\n\r\n");
     assert(listResp.canFind("200 OK"));
     auto listJson = parseJSON(listResp[listResp.indexOf("\r\n\r\n") + 4 .. $]);
-    assert(listJson["statuses"].array.length == 11);
+    assert(listJson["statuses"].array.length == 13);
 
     auto msgResp = handleRequest(ctx, "POST /api/message HTTP/1.1\r\n\r\n" ~
         `{"nodeId":"` ~ taskId ~ `","role":"assistant","text":"Waiting on CI run.\nHARNESS_STATUS: {\"status\":\"waiting_external\",\"reason\":\"CI #42 pending\"}"}`);

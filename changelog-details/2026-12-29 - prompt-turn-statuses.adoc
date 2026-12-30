@@ -8,12 +8,14 @@ Harness now asks models to return a canonical thread status after each prompt an
 
 * `needs_approval` — Waiting on human sign-off for a plan, destructive action, or gated step.
 * `needs_clarification` — Ambiguous or missing info; posed specific question(s).
+* `quota_limited` — Model, API, or usage quota/rate limit reached; paused until reset or rerouted (`gauge` icon).
 * `blocked` — Hard blocker requiring intervention.
+* `verification_failed` — Build, test, lint, or verification check failed (`bug` icon).
+* `failed` — Major/unrecoverable runtime error (tool crash, malformed command, invalid state, or aborted execution).
 * `needs_followup` — Answered or progressed; expects the user's next turn.
 * `needs_review` — Deliverable ready for human inspection/verification.
 * `in_progress` — Partial checkpoint; more autonomous steps remain.
 * `waiting_external` — Waiting on CI, sibling node, timer, upstream PR/issue, or external service.
-* `failed` — Unrecoverable error or failed verification.
 * `completed` — Thread goal satisfied and verified.
 * `deferred` — Intentionally parked or snoozed for later.
 * `handoff` — Delegated or branched to a child node, another harness, or human task list.

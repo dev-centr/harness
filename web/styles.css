@@ -14,7 +14,9 @@
   --st-needs-review: #b794f6;
   --st-in-progress: #e8a54b;
   --st-waiting-external: #5cc8d7;
+  --st-quota-limited: #f97316;
   --st-blocked: #e87a7a;
+  --st-verification-failed: #f43f5e;
   --st-deferred: #9aa3ad;
   --st-handoff: #6cd4b8;
   --st-completed: #5ecf9a;

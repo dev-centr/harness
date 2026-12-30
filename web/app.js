@@ -28,12 +28,14 @@ const STATUS_STRIP = {
 const TRIAGE_ORDER = [
   'needs_approval',
   'needs_clarification',
+  'quota_limited',
   'blocked',
+  'verification_failed',
+  'failed',
   'needs_followup',
   'needs_review',
   'in_progress',
   'waiting_external',
-  'failed',
   'completed',
   'deferred',
   'handoff',
@@ -54,6 +56,10 @@ const STATUS_ICONS = {
     '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 2.5h7"/><path d="M4.5 13.5h7"/><path d="M5 2.5c0 3 3 3.5 3 5.5s-3 2.5-3 5.5"/><path d="M11 2.5c0 3-3 3.5-3 5.5s3 2.5 3 5.5"/></svg>',
   ban:
     '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.8"/><path d="M4 12L12 4"/></svg>',
+  gauge:
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11.5a5.5 5.5 0 1 1 10 0"/><path d="M8 10.5L5.2 7.7"/><path d="M12.2 6.5l-1.1.8"/><circle cx="8" cy="10.5" r="0.7" fill="currentColor" stroke="none"/></svg>',
+  bug:
+    '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4.2L4.8 2.6"/><path d="M10 4.2L11.2 2.6"/><path d="M5.7 5.7a2.3 2.3 0 0 1 4.6 0"/><ellipse cx="8" cy="9.2" rx="3.2" ry="3.8"/><path d="M8 6.2v6.6"/><path d="M2.2 6.8h2.5"/><path d="M2 9.2h2.7"/><path d="M2.4 11.6h2.5"/><path d="M11.3 6.8h2.5"/><path d="M11.3 9.2H14"/><path d="M11.1 11.6h2.5"/></svg>',
   pause:
     '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3.5" width="2.8" height="9" rx="0.8"/><rect x="9.2" y="3.5" width="2.8" height="9" rx="0.8"/></svg>',
   handoff:
@@ -69,12 +75,14 @@ const STATUS_ICONS = {
 const BUILTIN_TURN_STATUSES = [
   { id: 'needs_approval', label: 'Needs approval', description: 'Plan, destructive action, or gated step ready; waiting on human sign-off.', category: 'attention', icon: 'shield', color: '#f5b841' },
   { id: 'needs_clarification', label: 'Needs clarification', description: 'Ambiguous or missing info; posed specific question(s) before proceeding.', category: 'attention', icon: 'question', color: '#7dd3fc' },
+  { id: 'quota_limited', label: 'Quota limited', description: 'Model, API, or usage quota/rate limit reached; paused until reset or rerouted to another model/harness.', category: 'attention', icon: 'gauge', color: '#f97316' },
   { id: 'blocked', label: 'Blocked', description: 'Hard blocker (missing creds, env error, CLA/permissions, conflict) needing intervention.', category: 'attention', icon: 'ban', color: '#e87a7a' },
+  { id: 'verification_failed', label: 'Verification failed', description: 'Build, test, lint, or verification check failed (bug/regression); needs a fix or investigation.', category: 'attention', icon: 'bug', color: '#f43f5e' },
+  { id: 'failed', label: 'Failed (error)', description: 'Major/unrecoverable runtime error (tool crash, malformed command, invalid state, or aborted execution).', category: 'terminal', icon: 'x', color: '#e05a5a' },
   { id: 'needs_followup', label: 'Needs follow-up', description: "Answered or progressed; expects user's next turn or follow-up.", category: 'attention', icon: 'reply', color: '#6eb5ff' },
   { id: 'needs_review', label: 'Ready for review', description: 'Deliverable ready for human inspection/verification before closing thread.', category: 'attention', icon: 'eye', color: '#b794f6' },
   { id: 'in_progress', label: 'In progress', description: 'Partial checkpoint; more autonomous steps remain on this thread.', category: 'active', icon: 'spinner', color: '#e8a54b' },
   { id: 'waiting_external', label: 'Waiting (external)', description: 'Waiting on CI, sibling node, timer, upstream PR/issue, or external service.', category: 'waiting', icon: 'hourglass', color: '#5cc8d7' },
-  { id: 'failed', label: 'Failed', description: 'Unrecoverable error or failed verification that could not be self-repaired.', category: 'terminal', icon: 'x', color: '#e05a5a' },
   { id: 'completed', label: 'Completed', description: 'Thread goal fully satisfied and verified; no further turns needed.', category: 'terminal', icon: 'check', color: '#5ecf9a' },
   { id: 'deferred', label: 'Deferred', description: 'Intentionally parked or snoozed for later; not complete, not urgent.', category: 'parked', icon: 'pause', color: '#9aa3ad' },
   { id: 'handoff', label: 'Handed off', description: 'Delegated or branched to a child node, another harness, or human task list.', category: 'parked', icon: 'handoff', color: '#6cd4b8' },
