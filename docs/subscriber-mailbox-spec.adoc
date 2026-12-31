@@ -4,6 +4,12 @@
 
 This specification defines the cross-worker push-changelog protocol implemented by `dev-centr/harness`: a per-filesystem-object subscriber table, a shared memory pool, atomic `commit_delta` dual-writes with optimistic concurrency control (CAS), dual-mode delivery (latent coalesced digests vs. active urgent wakeups), and the deterministic micro-batch warning policy gate.
 
+== In Plain English
+
+When multiple AI workers edit the same project in parallel, they often miss each other's changes or waste extra turns re-reading files to see what moved.
+
+Subscriber mailboxes act like a lightweight watch list for files and interfaces. Whenever a worker saves a change, Harness checks that nobody else modified the same version underneath it, records the summary in a shared pool, and slips a brief update note into the inbox of every coworker watching that object. Routine updates wait quietly for the worker's next turn, while breaking changes can trigger a guarded wakeup—and a simple warning gate stops small batches from piling up risky changes unchecked.
+
 == Motivation and Architecture
 
 Pull-based discovery forces isolated workers to re-read files and re-discover context that peers already computed. Pushing lean structured deltas (`line_delta`, `interface_summary`, `memory_ref`) on every mutation—coupled atomically with the shared memory pool—lets coworkers inherit verified state with zero extra model turns while keeping heavy artifacts out of inboxes.

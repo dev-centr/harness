@@ -1,5 +1,5 @@
 name "harness"
-description "DevCentr Harness — actor-model node graph on disk, Mixr routing, desk UI"
+description "Local multi-agent workspace runtime with persistent task graphs, model routing, cross-worker change notifications, and a browser desk UI"
 authors "dev-centr"
 copyright "Copyright (c) 2026, dev-centr contributors"
 license "BSL-1.0"

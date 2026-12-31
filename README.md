@@ -4,7 +4,7 @@
 
 # Harness
 
-Lightweight D agent runtime with persisted actor graphs, Mixr routing, and a local desk UI.
+Local multi-agent workspace runtime with persistent task graphs, model routing, cross-worker change notifications, and a browser desk UI.
 
 <a href="https://github.com/dev-centr/harness/graphs/contributors"><img src="https://img.shields.io/github/contributors/dev-centr/harness" alt="Contributors"></a>
 <a href="https://github.com/dev-centr/harness/network/members"><img src="https://img.shields.io/github/forks/dev-centr/harness" alt="Forks"></a>
@@ -14,6 +14,14 @@ Lightweight D agent runtime with persisted actor graphs, Mixr routing, and a loc
 [Explore the docs »](https://docs.devcentr.org/tools/agent-rules/agent-harness/)
 
 </div>
+
+## In Plain English
+
+Harness lets you run several AI coding agents together inside one organized local workspace. Every conversation and task is saved right on disk, a router picks which AI model handles each job, and a built-in browser dashboard lets you switch between Linear, Grid, and Tree views without losing track of running workers.
+
+When one worker edits a file or shared interface, Harness automatically sends a compact change notice (a **subscriber mailbox** digest) to the other workers watching that file—so coworkers don't step on each other's changes or waste turns re-reading everything from scratch.
+
+## How It Works (Technical)
 
 Harness is **D only**, enables **tgc** (thread-local GC) by default, persists its node graph on disk, and uses **Mixr** for model routing.
 
@@ -28,9 +36,12 @@ Harness is **D only**, enables **tgc** (thread-local GC) by default, persists it
 | **plan queue** | Cross-cutting **plan-stack** dock (`GET /api/plan-queue`) — ETA-sized speculative waits; not a 4th view mode |
 | **env guard** | Automatic Windows `PATH` truncation detection & process repair on launch; desk alert banner + `GET /api/env-health` linking to [Windows PATH truncation docs](https://docs.devcentr.org/general-knowledge/reference/windows-path-truncation/) |
 | **session** | Shared control plane: sibling threads, `harness serve` `/api/session/*`, `harness mcp`, `harness acp` |
+| **mailbox** | Per-object subscriber mailboxes, atomic WAL-backed `commit_delta` with CAS, coalesced latent digests vs. urgent wakeups, and micro-batch warning policy ([spec](docs/subscriber-mailbox-spec.adoc)) |
 
 ## Contents
 
+- [In Plain English](#in-plain-english)
+- [How It Works (Technical)](#how-it-works-technical)
 - [Changelog](#changelog)
 - [Build](#build)
 - [Quick start](#quick-start)
