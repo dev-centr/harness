@@ -3,6 +3,7 @@ module harness.mcp;
 import harness.mailbox;
 import harness.rpcframe;
 import harness.session;
+import harness.toolblobs;
 import harness.warning_policy;
 
 import std.json : JSONType, JSONValue, parseJSON;
@@ -124,6 +125,9 @@ private JSONValue toolsList()
     tools.array ~= tool("harness_warning_policy_check",
         "Evaluate compiler/linter output and test status against a declarative KDL/JSON5 warning policy.",
         `{"type":"object","properties":{"policy":{"type":"string"},"compiler_output":{"type":"string"},"toolchain":{"type":"string"},"test_exit_code":{"type":"integer"},"test_output":{"type":"string"},"baseline_output":{"type":"string"},"changelog_note":{"type":"string"},"strict":{"type":"boolean"}},"additionalProperties":false}`);
+    tools.array ~= tool("harness_tool_blob_get",
+        "Retrieve and decompress one archived tool-call or tool-output blob on demand (GPU OpenCL for LZ4 with automatic CPU fallback).",
+        `{"type":"object","properties":{"nodeId":{"type":"string"},"blobId":{"type":"string"},"gpu":{"type":"string","enum":["auto","always","off"]}},"required":["nodeId","blobId"],"additionalProperties":false}`);
     JSONValue o = JSONValue.emptyObject;
     o["tools"] = tools;
     return o;
@@ -234,6 +238,33 @@ private JSONValue callTool(ref SessionControl sc, JSONValue params)
                 if (baseOut.length)
                     input.baseline = parseDiagnostics(baseOut, input.toolchainHint);
                 payload = evaluateMicroBatch(policy, input).toJson();
+                break;
+            }
+        case "harness_tool_blob_get":
+            {
+                auto nodeId = argStr(args, "nodeId");
+                auto blobId = argStr(args, "blobId");
+                if (!nodeId.length || !blobId.length)
+                    return toolError("bad_request: nodeId and blobId are required");
+                ToolBlobStore tbs = { root: sc.store.root };
+                auto pol = loadPolicy(sc.store.root);
+                auto gpuOpt = argStr(args, "gpu");
+                if (gpuOpt.length)
+                    pol.gpuDecompress = gpuOpt;
+                validatePolicy(pol);
+                JSONValue rec;
+                BlobReadResult br;
+                if (!tbs.getBlobById(nodeId, blobId, pol, rec, br))
+                    return toolError("not_found: unknown tool blob " ~ blobId);
+                payload = JSONValue.emptyObject;
+                payload["nodeId"] = JSONValue(nodeId);
+                payload["blobId"] = JSONValue(blobId);
+                payload["line"] = rec;
+                payload["text"] = JSONValue(br.text);
+                payload["decompressedBy"] = JSONValue(br.decompressedBy);
+                payload["gpuFallback"] = JSONValue(br.gpuFallback);
+                if (br.fallbackReason.length)
+                    payload["fallbackReason"] = JSONValue(br.fallbackReason);
                 break;
             }
         default:

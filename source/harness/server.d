@@ -1,6 +1,8 @@
 module harness.server;
 
 import harness.closeout : closeoutPayload;
+import harness.gpudecomp : gpuDecompInfo;
+import harness.lz4 : lz4BackendInfo;
 import harness.mailbox;
 import harness.mixr;
 import harness.models;
@@ -10,9 +12,11 @@ import harness.session;
 import harness.store;
 import harness.styleprofile;
 import harness.temporal;
+import harness.toolblobs;
 import harness.turnstatus;
 import harness.waitgraph;
 import harness.warning_policy;
+import harness.zstd : zstdBackendInfo;
 
 import std.array : split;
 import std.algorithm : endsWith, startsWith;
@@ -61,6 +65,18 @@ void runServer(string chatRoot, string host = "127.0.0.1", ushort port = 8765, P
 
     ctx.mixr.policy = policy;
     ctx.temporal.store = ctx.store;
+    // Non-fatal startup retention sweep for expired (>48h default) tool calls/outputs.
+    try
+    {
+        ToolBlobStore tbs = { root: chatRoot };
+        auto pol = loadPolicy(chatRoot);
+        auto rep = tbs.compactAll(pol, false, false);
+        if (rep.toolCallsCompressed + rep.toolOutputsCompressed > 0)
+            ctx.store.appendMetathread("tool_compaction", rep.toJson());
+    }
+    catch (Exception)
+    {
+    }
     ctx.webDir = "web";
     if (!exists(buildPath(ctx.webDir, "index.html")))
     {
@@ -148,13 +164,76 @@ string handleRequest(ref ServerContext ctx, string req)
             auto segs = path.split('/');
             if (segs.length >= 4)
             {
+                auto expand = queryParam(query, "expand", "false") == "true";
                 JSONValue o = JSONValue.emptyObject;
                 JSONValue la = JSONValue.emptyArray;
-                foreach (l; ctx.store.readChat(segs[3], 100))
+                foreach (l; ctx.store.readChat(segs[3], 100, expand))
                     la.array ~= l;
                 o["lines"] = la;
                 return jsonResponse(200, o);
             }
+        }
+        if (path.startsWith("/api/nodes/") && path.endsWith("/context"))
+        {
+            auto segs = path.split('/');
+            if (segs.length >= 5)
+            {
+                ContextPolicy cp;
+                cp.keepRecentToolPairs = cast(size_t) parseQueryInt(queryParam(query, "keepRecent", "4"), 4);
+                cp.stripOlderToolOutputs = queryParam(query, "stripOutputs", "true") != "false";
+                cp.stripOlderToolInputs = queryParam(query, "stripInputs", "false") == "true";
+                cp.maxInlineToolOutputBytes = cast(size_t) parseQueryInt(queryParam(query, "maxOutputBytes", "8192"), 8192);
+                ToolBlobStore tbs = { root: ctx.store.root };
+                return jsonResponse(200, tbs.buildModelContext(segs[3], cp).toJson());
+            }
+        }
+        if (path.startsWith("/api/nodes/") && path.indexOf("/tool-blobs/") > 0)
+        {
+            auto segs = path.split('/');
+            if (segs.length >= 6 && segs[4] == "tool-blobs")
+            {
+                auto nodeId = segs[3];
+                auto blobId = segs[5];
+                ToolBlobStore tbs = { root: ctx.store.root };
+                auto pol = loadPolicy(ctx.store.root);
+                auto gpuOverride = queryParam(query, "gpu", "");
+                if (gpuOverride.length)
+                    pol.gpuDecompress = gpuOverride;
+                try
+                {
+                    validatePolicy(pol);
+                    JSONValue rec;
+                    BlobReadResult br;
+                    if (!tbs.getBlobById(nodeId, blobId, pol, rec, br))
+                        return errorResponse(404, "unknown tool blob: " ~ blobId);
+                    JSONValue o = JSONValue.emptyObject;
+                    o["nodeId"] = JSONValue(nodeId);
+                    o["blobId"] = JSONValue(blobId);
+                    o["line"] = rec;
+                    o["text"] = JSONValue(br.text);
+                    o["decompressedBy"] = JSONValue(br.decompressedBy);
+                    o["gpuFallback"] = JSONValue(br.gpuFallback);
+                    if (br.fallbackReason.length)
+                        o["fallbackReason"] = JSONValue(br.fallbackReason);
+                    return jsonResponse(200, o);
+                }
+                catch (Exception e)
+                {
+                    return errorResponse(400, e.msg);
+                }
+            }
+        }
+        if (path == "/api/tool-blobs/stats")
+        {
+            ToolBlobStore tbs = { root: ctx.store.root };
+            return jsonResponse(200, tbs.storageStats(queryParam(query, "node", "")));
+        }
+        if (path == "/api/tool-blobs/policy")
+        {
+            JSONValue o = JSONValue.emptyObject;
+            o["policy"] = loadPolicy(ctx.store.root).toJson();
+            o["catalog"] = codecCatalogJson();
+            return jsonResponse(200, o);
         }
         if (path == "/api/temporal")
         {
@@ -261,12 +340,19 @@ string handleRequest(ref ServerContext ctx, string req)
         }
         if (path == "/api/health" || path == "/health")
         {
+            JSONValue comp = JSONValue.emptyObject;
+            comp["zstd"] = zstdBackendInfo().toJson();
+            comp["lz4"] = lz4BackendInfo().toJson();
+            comp["gpu"] = gpuDecompInfo().toJson();
+
             JSONValue o = JSONValue.emptyObject;
             o["ok"] = JSONValue(true);
             o["name"] = JSONValue("harness");
             o["version"] = JSONValue(harnessVersion);
             o["mixr"] = ctx.mixr.statusJson();
             o["pathHealth"] = ctx.pathHealth.toJson();
+            o["zstd"] = zstdBackendInfo().toJson();
+            o["compression"] = comp;
             return jsonResponse(200, o);
         }
         if (path == "/v1/models")
@@ -426,6 +512,121 @@ string handleRequest(ref ServerContext ctx, string req)
             o["decisions"] = arr;
             return jsonResponse(200, o);
         }
+        if (path == "/api/tool-event")
+        {
+            try
+            {
+                auto nodeId = j["nodeId"].str;
+                auto kind = ("kind" in j && j["kind"].type == JSONType.string) ? j["kind"].str
+                    : (("event_kind" in j && j["event_kind"].type == JSONType.string) ? j["event_kind"].str : "tool_output");
+                if (kind != "tool_call" && kind != "tool_output")
+                    return errorResponse(400, "kind must be tool_call or tool_output");
+                auto toolName = ("tool_name" in j && j["tool_name"].type == JSONType.string) ? j["tool_name"].str
+                    : (("tool" in j && j["tool"].type == JSONType.string) ? j["tool"].str : "");
+                auto callId = ("tool_call_id" in j && j["tool_call_id"].type == JSONType.string) ? j["tool_call_id"].str
+                    : (("call_id" in j && j["call_id"].type == JSONType.string) ? j["call_id"].str : "");
+                auto text = ("text" in j && j["text"].type == JSONType.string) ? j["text"].str : "";
+                auto summary = ("summary" in j && j["summary"].type == JSONType.string) ? j["summary"].str : "";
+                auto isError = ("tool_is_error" in j && j["tool_is_error"].type == JSONType.true_) ||
+                    ("is_error" in j && j["is_error"].type == JSONType.true_);
+                auto at = ("at" in j && j["at"].type == JSONType.string) ? j["at"].str : "";
+
+                size_t lineNo = kind == "tool_call"
+                    ? ctx.store.appendToolCall(nodeId, toolName, callId, text, summary, at)
+                    : ctx.store.appendToolOutput(nodeId, toolName, callId, text, isError, summary, at);
+                auto rec = ctx.store.readChat(nodeId, 1, false);
+                JSONValue o = JSONValue.emptyObject;
+                o["line"] = JSONValue(cast(long) lineNo);
+                if (rec.length)
+                    o["record"] = rec[$ - 1];
+                return jsonResponse(200, o);
+            }
+            catch (Exception e)
+            {
+                return errorResponse(400, e.msg);
+            }
+        }
+        if (path == "/api/tool-blobs/policy")
+        {
+            try
+            {
+                auto current = loadPolicy(ctx.store.root);
+                if ("codec" in j && j["codec"].type == JSONType.string)
+                {
+                    current.codec = j["codec"].str;
+                    if ("compressionLevel" !in j)
+                        current.compressionLevel = defaultLevelForCodec(current.codec);
+                }
+                if ("compressionLevel" in j && j["compressionLevel"].type == JSONType.integer)
+                    current.compressionLevel = cast(int) j["compressionLevel"].integer;
+                if ("retentionHours" in j && j["retentionHours"].type == JSONType.integer)
+                    current.retentionHours = cast(int) j["retentionHours"].integer;
+                if ("minCompressBytes" in j && j["minCompressBytes"].type == JSONType.integer)
+                    current.minCompressBytes = cast(uint) j["minCompressBytes"].integer;
+                if ("useDictionary" in j && (j["useDictionary"].type == JSONType.true_ || j["useDictionary"].type == JSONType.false_))
+                    current.useDictionary = j["useDictionary"].boolean;
+                if ("dictSizeBytes" in j && j["dictSizeBytes"].type == JSONType.integer)
+                    current.dictSizeBytes = cast(uint) j["dictSizeBytes"].integer;
+                if ("compressOnCapture" in j && (j["compressOnCapture"].type == JSONType.true_ || j["compressOnCapture"].type == JSONType.false_))
+                    current.compressOnCapture = j["compressOnCapture"].boolean;
+                if ("gpuDecompress" in j && j["gpuDecompress"].type == JSONType.string)
+                    current.gpuDecompress = j["gpuDecompress"].str;
+                savePolicy(ctx.store.root, current);
+                JSONValue o = JSONValue.emptyObject;
+                o["policy"] = current.toJson();
+                o["catalog"] = codecCatalogJson();
+                return jsonResponse(200, o);
+            }
+            catch (Exception e)
+            {
+                return errorResponse(400, e.msg);
+            }
+        }
+        if (path == "/api/tool-blobs/compact")
+        {
+            try
+            {
+                ToolBlobStore tbs = { root: ctx.store.root };
+                auto pol = loadPolicy(ctx.store.root);
+                if ("codec" in j && j["codec"].type == JSONType.string)
+                {
+                    pol.codec = j["codec"].str;
+                    if ("compressionLevel" !in j)
+                        pol.compressionLevel = defaultLevelForCodec(pol.codec);
+                }
+                if ("compressionLevel" in j && j["compressionLevel"].type == JSONType.integer)
+                    pol.compressionLevel = cast(int) j["compressionLevel"].integer;
+                if ("retentionHours" in j && j["retentionHours"].type == JSONType.integer)
+                    pol.retentionHours = cast(int) j["retentionHours"].integer;
+                if ("gpuDecompress" in j && j["gpuDecompress"].type == JSONType.string)
+                    pol.gpuDecompress = j["gpuDecompress"].str;
+                auto force = ("force" in j && j["force"].type == JSONType.true_);
+                auto trainDict = ("trainDict" in j && j["trainDict"].type == JSONType.true_);
+                auto nodeId = ("nodeId" in j && j["nodeId"].type == JSONType.string) ? j["nodeId"].str : "";
+                auto rep = nodeId.length
+                    ? tbs.compactNode(nodeId, pol, force)
+                    : tbs.compactAll(pol, force, trainDict);
+                return jsonResponse(200, rep.toJson());
+            }
+            catch (Exception e)
+            {
+                return errorResponse(400, e.msg);
+            }
+        }
+        if (path == "/api/tool-blobs/train-dict")
+        {
+            try
+            {
+                ToolBlobStore tbs = { root: ctx.store.root };
+                auto dictSize = ("dictSizeBytes" in j && j["dictSizeBytes"].type == JSONType.integer)
+                    ? cast(size_t) j["dictSizeBytes"].integer : 32_768;
+                return jsonResponse(200, tbs.trainSessionDictionary(dictSize));
+            }
+            catch (Exception e)
+            {
+                return errorResponse(400, e.msg);
+            }
+        }
         if (path == "/api/message" || path == "/api/edit-event")
         {
             auto nodeId = j["nodeId"].str;
@@ -434,6 +635,18 @@ string handleRequest(ref ServerContext ctx, string req)
             auto event = ChatLine(role, text, cast(int) text.split.length);
             if ("producing_agent" in j) event.producingAgent = ProducingAgent.fromJson(j["producing_agent"]);
             if (path == "/api/edit-event") event.eventKind = "edit";
+            else if ("event_kind" in j && j["event_kind"].type == JSONType.string && j["event_kind"].str.length)
+                event.eventKind = j["event_kind"].str;
+            if ("tool_name" in j && j["tool_name"].type == JSONType.string)
+                event.toolName = j["tool_name"].str;
+            if ("tool_call_id" in j && j["tool_call_id"].type == JSONType.string)
+                event.toolCallId = j["tool_call_id"].str;
+            if ("tool_is_error" in j && j["tool_is_error"].type == JSONType.true_)
+                event.toolIsError = true;
+            if ("summary" in j && j["summary"].type == JSONType.string)
+                event.summary = j["summary"].str;
+            if ("at" in j && j["at"].type == JSONType.string)
+                event.at = j["at"].str;
             if ("turnStatus" in j && j["turnStatus"].type == JSONType.string && j["turnStatus"].str.length)
             {
                 TurnStatus ts;
@@ -445,7 +658,17 @@ string handleRequest(ref ServerContext ctx, string req)
                 event.turnStatusReason = j["turnStatusReason"].str;
             else if ("reason" in j && j["reason"].type == JSONType.string)
                 event.turnStatusReason = j["reason"].str;
-            auto lineNo = ctx.store.appendChat(nodeId, event);
+            auto extractTools = ("extract_tools" in j && j["extract_tools"].type == JSONType.true_);
+            size_t lineNo;
+            if (extractTools && event.eventKind == "message")
+            {
+                auto lines = ctx.store.appendMessageExtractingTools(nodeId, event);
+                lineNo = lines.length ? lines[0] : 0;
+            }
+            else
+            {
+                lineNo = ctx.store.appendChat(nodeId, event);
+            }
             JSONValue o = JSONValue.emptyObject;
             o["line"] = JSONValue(lineNo);
             auto updatedNode = ctx.store.loadNode(nodeId);

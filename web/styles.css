@@ -911,6 +911,76 @@ body[data-view="grid"] .workers-grid {
 
 .fork-lines { max-height: 12rem; }
 
+/* ── Archived tool-call / tool-output blobs ── */
+.is-tool-blob, .is-tool-hot {
+  display: grid;
+  gap: 0.3rem;
+}
+
+.tool-blob-pill {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.32rem 0.55rem;
+  border: 1px solid var(--line);
+  border-radius: 0.35rem;
+  background: rgba(255, 255, 255, 0.03);
+  font-size: 0.76rem;
+}
+
+.tool-blob-kind {
+  font-size: 0.66rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 0.1rem 0.32rem;
+  border-radius: 0.2rem;
+  background: rgba(110, 181, 255, 0.15);
+  color: #9ecbff;
+}
+
+.tool-blob-codec {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 0.68rem;
+  padding: 0.08rem 0.32rem;
+  border-radius: 0.2rem;
+  background: rgba(94, 207, 154, 0.14);
+  color: #8ee0b8;
+}
+
+.tool-blob-size, .tool-blob-summary, .tool-blob-meta {
+  color: var(--paper-muted);
+  font-size: 0.72rem;
+}
+
+.tool-blob-expand {
+  margin-left: auto;
+  padding: 0.12rem 0.45rem;
+  border: 1px solid var(--line);
+  border-radius: 0.25rem;
+  background: rgba(255, 255, 255, 0.05);
+  color: inherit;
+  font: inherit;
+  font-size: 0.7rem;
+  cursor: pointer;
+}
+
+.tool-blob-expand:hover { border-color: var(--focus); }
+
+.tool-blob-body {
+  margin: 0;
+  padding: 0.45rem 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: 0.3rem;
+  background: rgba(0, 0, 0, 0.28);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 0.72rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 12rem;
+  overflow: auto;
+}
+
 /* ── Plan queue (cross-cutting; plan-stack daemon) ── */
 .plan-queue-panel {
   border: 1px solid var(--line);

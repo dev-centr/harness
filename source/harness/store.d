@@ -2,6 +2,7 @@ module harness.store;
 
 import harness.closeout : closeoutSystemAddendum, countNonTerminalTasks, defaultCloseout;
 import harness.models;
+import harness.toolblobs : extractToolEventsFromText, loadPolicy, ToolBlobStore;
 import harness.turnstatus : awaitingUserFor, extractTurnStatus, nodeStatusFor, turnStatusSpec;
 
 import std.array : split;
@@ -124,8 +125,9 @@ struct ChatStore
     {
         line.producingAgent.validate();
         import std.exception : enforce;
-        enforce(line.eventKind == "message" || line.eventKind == "edit", "event.kind");
-        if (line.role == "assistant" && line.turnStatus == TurnStatus.none)
+        enforce(line.eventKind == "message" || line.eventKind == "edit" ||
+            line.eventKind == "tool_call" || line.eventKind == "tool_output", "event.kind");
+        if (line.role == "assistant" && line.turnStatus == TurnStatus.none && line.eventKind == "message")
         {
             auto parsed = extractTurnStatus(line.text);
             if (parsed.found)
@@ -146,13 +148,40 @@ struct ChatStore
                 if (l.strip.length)
                     existing++;
         }
-        auto at = utcNow();
+        auto at = line.at.length ? line.at : utcNow();
+        if ((line.eventKind == "tool_call" || line.eventKind == "tool_output") &&
+            !line.toolBlob.present && line.text.length)
+        {
+            auto policy = loadPolicy(root);
+            if ((policy.compressOnCapture || policy.retentionHours == 0) &&
+                line.text.length >= policy.minCompressBytes)
+            {
+                ToolBlobStore tbs = { root: root };
+                ToolBlobRef tb;
+                tbs.appendBlob(nodeId, line.eventKind == "tool_output", line.text, policy, tb);
+                if (tb.codec != "raw" && tb.compressedBytes < tb.rawBytes)
+                {
+                    line.toolBlob = tb;
+                    line.text = "";
+                }
+            }
+        }
         JSONValue rec = JSONValue.emptyObject;
         rec["event_kind"] = JSONValue(line.eventKind);
         if (line.producingAgent.present) rec["producing_agent"] = line.producingAgent.toJson();
         rec["role"] = JSONValue(line.role);
         rec["text"] = JSONValue(line.text);
         rec["tokens"] = JSONValue(line.tokens);
+        if (line.toolName.length)
+            rec["tool_name"] = JSONValue(line.toolName);
+        if (line.toolCallId.length)
+            rec["tool_call_id"] = JSONValue(line.toolCallId);
+        if (line.toolIsError)
+            rec["tool_is_error"] = JSONValue(true);
+        if (line.summary.length)
+            rec["summary"] = JSONValue(line.summary);
+        if (line.toolBlob.present)
+            rec["tool_blob"] = line.toolBlob.toJson();
         if (line.turnStatus != TurnStatus.none)
         {
             rec["turn_status"] = JSONValue(cast(string) line.turnStatus);
@@ -175,7 +204,61 @@ struct ChatStore
         return existing + 1;
     }
 
-    JSONValue[] readChat(string nodeId, ptrdiff_t limit = -1)
+    size_t appendToolCall(string nodeId, string toolName, string toolCallId,
+        string inputText, string summary = "", string at = "")
+    {
+        ChatLine line = ChatLine("assistant", inputText, cast(int) inputText.split.length);
+        line.eventKind = "tool_call";
+        line.toolName = toolName;
+        line.toolCallId = toolCallId;
+        line.summary = summary;
+        line.at = at;
+        return appendChat(nodeId, line, false);
+    }
+
+    size_t appendToolOutput(string nodeId, string toolName, string toolCallId,
+        string outputText, bool isError = false, string summary = "", string at = "")
+    {
+        ChatLine line = ChatLine("tool", outputText, cast(int) outputText.split.length);
+        line.eventKind = "tool_output";
+        line.toolName = toolName;
+        line.toolCallId = toolCallId;
+        line.toolIsError = isError;
+        line.summary = summary;
+        line.at = at;
+        return appendChat(nodeId, line, false);
+    }
+
+    /// Splits embedded `<tool_call>` / `<tool_output>` / `TOOL_CALL:` / `TOOL_OUTPUT:` blocks
+    /// out of a model response so main prose stays uncompressed and tool payloads are archived separately.
+    size_t[] appendMessageExtractingTools(string nodeId, ChatLine line)
+    {
+        size_t[] written;
+        auto extracted = extractToolEventsFromText(line.text);
+        if (extracted.cleanProse.length || !extracted.events.length)
+        {
+            ChatLine prose = line;
+            prose.eventKind = "message";
+            prose.text = extracted.cleanProse;
+            prose.tokens = cast(int) prose.text.split.length;
+            written ~= appendChat(nodeId, prose);
+        }
+        foreach (ref ev; extracted.events)
+        {
+            ChatLine tl = ChatLine(ev.eventKind == "tool_output" ? "tool" : "assistant",
+                ev.text, cast(int) ev.text.split.length);
+            tl.eventKind = ev.eventKind;
+            tl.toolName = ev.toolName;
+            tl.toolCallId = ev.toolCallId;
+            tl.toolIsError = ev.isError;
+            tl.producingAgent = line.producingAgent;
+            tl.at = line.at;
+            written ~= appendChat(nodeId, tl, false);
+        }
+        return written;
+    }
+
+    JSONValue[] readChat(string nodeId, ptrdiff_t limit = -1, bool expandToolBlobs = false)
     {
         JSONValue[] lines;
         auto chatPath = buildPath(nodeDir(nodeId), "chat.jsonl");
@@ -186,6 +269,12 @@ struct ChatStore
                 lines ~= parseJSON(l);
         if (limit >= 0 && lines.length > cast(size_t) limit)
             lines = lines[$ - cast(size_t) limit .. $];
+        if (expandToolBlobs && lines.length)
+        {
+            ToolBlobStore tbs = { root: root };
+            auto policy = loadPolicy(root);
+            lines = tbs.hydrateChatLines(nodeId, lines, policy);
+        }
         return lines;
     }
 

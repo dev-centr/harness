@@ -108,6 +108,67 @@ struct ProducingAgent
     }
 }
 
+/// Pointer to an archived (usually Zstandard-compressed) tool-call or tool-output payload
+/// stored in a node's append-only binary framed `tool_blobs.bin` file.
+struct ToolBlobRef
+{
+    string blobId;
+    string codec;         // "zstd", "zstd+dict", "lz4", or "raw"
+    ulong offset;
+    uint compressedBytes;
+    uint rawBytes;
+    string sha256;
+    string dictId;
+    string compressedAt;
+
+    bool present() const @safe pure nothrow
+    {
+        return blobId.length > 0;
+    }
+
+    JSONValue toJson() const
+    {
+        JSONValue o = JSONValue.emptyObject;
+        o["blob_id"] = JSONValue(blobId);
+        o["codec"] = JSONValue(codec);
+        o["offset"] = JSONValue(cast(long) offset);
+        o["compressed_bytes"] = JSONValue(cast(long) compressedBytes);
+        o["raw_bytes"] = JSONValue(cast(long) rawBytes);
+        o["sha256"] = JSONValue(sha256);
+        if (dictId.length)
+            o["dict_id"] = JSONValue(dictId);
+        if (compressedAt.length)
+            o["compressed_at"] = JSONValue(compressedAt);
+        return o;
+    }
+
+    static ToolBlobRef fromJson(JSONValue j)
+    {
+        import std.json : JSONType;
+
+        ToolBlobRef r;
+        if (j.type != JSONType.object)
+            return r;
+        if ("blob_id" in j && j["blob_id"].type == JSONType.string)
+            r.blobId = j["blob_id"].str;
+        if ("codec" in j && j["codec"].type == JSONType.string)
+            r.codec = j["codec"].str;
+        if ("offset" in j && (j["offset"].type == JSONType.integer || j["offset"].type == JSONType.uinteger))
+            r.offset = j["offset"].type == JSONType.uinteger ? j["offset"].uinteger : cast(ulong) j["offset"].integer;
+        if ("compressed_bytes" in j && (j["compressed_bytes"].type == JSONType.integer || j["compressed_bytes"].type == JSONType.uinteger))
+            r.compressedBytes = cast(uint) (j["compressed_bytes"].type == JSONType.uinteger ? j["compressed_bytes"].uinteger : j["compressed_bytes"].integer);
+        if ("raw_bytes" in j && (j["raw_bytes"].type == JSONType.integer || j["raw_bytes"].type == JSONType.uinteger))
+            r.rawBytes = cast(uint) (j["raw_bytes"].type == JSONType.uinteger ? j["raw_bytes"].uinteger : j["raw_bytes"].integer);
+        if ("sha256" in j && j["sha256"].type == JSONType.string)
+            r.sha256 = j["sha256"].str;
+        if ("dict_id" in j && j["dict_id"].type == JSONType.string)
+            r.dictId = j["dict_id"].str;
+        if ("compressed_at" in j && j["compressed_at"].type == JSONType.string)
+            r.compressedAt = j["compressed_at"].str;
+        return r;
+    }
+}
+
 struct ChatLine
 {
     string role;
@@ -117,6 +178,12 @@ struct ChatLine
     string eventKind = "message";
     TurnStatus turnStatus = TurnStatus.none;
     string turnStatusReason;
+    string toolName;
+    string toolCallId;
+    bool toolIsError;
+    string summary;
+    string at;
+    ToolBlobRef toolBlob;
 
     static ChatLine fromJson(JSONValue j)
     {
@@ -135,6 +202,18 @@ struct ChatLine
         }
         if ("turn_status_reason" in j && j["turn_status_reason"].type == JSONType.string)
             l.turnStatusReason = j["turn_status_reason"].str;
+        if ("tool_name" in j && j["tool_name"].type == JSONType.string)
+            l.toolName = j["tool_name"].str;
+        if ("tool_call_id" in j && j["tool_call_id"].type == JSONType.string)
+            l.toolCallId = j["tool_call_id"].str;
+        if ("tool_is_error" in j && (j["tool_is_error"].type == JSONType.true_ || j["tool_is_error"].type == JSONType.false_))
+            l.toolIsError = j["tool_is_error"].boolean;
+        if ("summary" in j && j["summary"].type == JSONType.string)
+            l.summary = j["summary"].str;
+        if ("at" in j && j["at"].type == JSONType.string)
+            l.at = j["at"].str;
+        if ("tool_blob" in j && j["tool_blob"].type == JSONType.object)
+            l.toolBlob = ToolBlobRef.fromJson(j["tool_blob"]);
         return l;
     }
 }

@@ -1,0 +1,111 @@
+= Tool-Call & Tool-Output Compression
+:toc: preamble
+:toclevels: 3
+
+Harness compresses archived **tool calls** (`event_kind: "tool_call"`) and **tool outputs** (`event_kind: "tool_output"`) into an append-only binary framed container (`nodes/{id}/tool_blobs.bin`, magic `HTB1`) with zero base64 overhead, leaving main summaries, findings, prose messages (`event_kind: "message"`), and edit records (`event_kind: "edit"`) completely uncompressed.
+
+== In Plain English
+
+Tool outputs (large file reads, compiler logs, test runs, diffs) typically make up **90–99%** of an agent transcript's disk size and token cost. Harness separates two concerns cleanly:
+
+. **Disk storage tiering (default 48-hour uncompressed retention):** Fresh tool calls and outputs stay plain and human-readable inside `chat.jsonl` for 2 days (matching `TemporalEngine.fadeHours = 48.0`). Once expired, Harness compresses them into `tool_blobs.bin` using either **Zstandard (`zstd` levels 1–3)** or **LZ4 (`lz4_decompress_safe`, levels 0–12)**—and you can switch codecs anytime without breaking older blobs.
+. **Follow-up AI context stripping:** Modern coding harnesses do not blindly re-send huge old tool outputs on every turn. `buildModelContext` keeps the most recent tool exchanges intact (protecting active reasoning and provider KV prompt caches) while replacing older or oversized tool outputs with compact reversible stubs (`ref=<blob_id>`).
+
+== Lifecycle Diagram
+
+[mermaid]
+----
+flowchart LR
+  Capture["Tool Call / Output\n(appendToolCall / appendToolOutput)"] --> Hot{"Retention == 0 or\ncompressOnCapture?"}
+  Hot -- "No (default 48h)" --> Jsonl["chat.jsonl (Hot)\nUncompressed & grep-friendly"]
+  Hot -- "Yes" --> Blob["tool_blobs.bin (HTB1)\nzstd / zstd+dict / lz4"]
+  Jsonl -- "> 48h sweep\n(harness compact)" --> Blob
+  Jsonl --> Ctx["buildModelContext\n(Keep recent N pairs)"]
+  Blob --> Ctx
+  Ctx --> Keep["Recent tool pairs\n(GPU OpenCL LZ4 batch -> CPU fallback)"]
+  Ctx --> Stub["Older tool outputs\n(Compact reversible stub)"]
+  Blob -- "On-demand expand\n(CLI / HTTP / MCP / Desk)" --> Keep
+----
+
+== Codecs, Levels, and GPU Decompression
+
+[cols="1,1,1,3",options="header"]
+|===
+| Codec | Valid Levels | Default | Notes
+
+| `zstd`
+| `1..3`
+| `3`
+| Dynamically loads `libzstd` (silent `zstd` CLI fallback). Supports optional 16–64 KB trained dictionaries (`zstd+dict`) for tight compression on small, repetitive JSON tool calls.
+
+| `lz4`
+| `0..12`
+| `1`
+| Dynamically loads `liblz4` or falls back to a wire-compatible pure-D implementation of fast/HC compression and bounds-checked `lz4_decompress_safe`. Level `0` = ultra-fast (accel 4), `1` = default fast, `2..12` = LZ4-HC (`3` fast-HC, `9` default-HC, `12` max-HC).
+|===
+
+=== GPU-First Decompression with Automatic CPU Fallback
+
+When decompressing LZ4 blobs, Harness probes **OpenCL GPU** support (`harness.gpudecomp`) and runs a parallel `lz4_decompress_safe_batch` kernel with strict bounds checking and exact byte-by-byte overlapping-match decoding:
+
+* `gpuDecompress: "auto"` (default): uses GPU batching when hydrating at least `gpuMinBatchItems` (4) LZ4 blobs or `gpuMinBatchBytes` (64 KB).
+* `gpuDecompress: "always"`: attempts GPU whenever the OpenCL kernel is available.
+* `gpuDecompress: "off"`: forces CPU `lz4_decompress_safe`.
+
+Every decoded blob is verified against its stored SHA-256 hash. If the GPU backend is unavailable, the codec is unsupported on OpenCL (for example `zstd`), or a GPU output ever fails verification, Harness automatically falls back to CPU (`cpu:lz4_decompress_safe` or `cpu:zstd`) and reports `gpuFallback: true` with `fallbackReason`.
+
+== Binary Frame Format (`HTB1`)
+
+Each record in `nodes/{id}/tool_blobs.bin` starts with a 20-byte little-endian header followed immediately by raw payload bytes (no base64 overhead):
+
+[cols="1,1,3",options="header"]
+|===
+| Offset | Type | Field
+
+| `0..3` | `char[4]` | Magic `"HTB1"`
+| `4` | `ubyte` | Codec (`0 = raw`, `1 = zstd`, `2 = zstd+dict`, `3 = lz4`)
+| `5` | `ubyte` | Flags (`0 = tool_call`, `1 = tool_output`)
+| `6..7` | `ushort` | Reserved (`0`)
+| `8..11` | `uint` | Uncompressed payload length (bytes)
+| `12..15` | `uint` | Stored frame payload length (bytes)
+| `16..19` | `uint` | Zstandard dictionary ID (`0` if none)
+|===
+
+Payloads smaller than `minCompressBytes` (default `128`) or payloads that do not shrink under compression are kept inline or stored `raw` (`0`).
+
+== Pretrained Dictionaries & Privacy
+
+* Session dictionaries live in `$CHAT_ROOT/dicts/{dict_id}.zstdict` (immutable snapshots so retraining never breaks old blobs) with the active copy at `$CHAT_ROOT/tool_dict.zstdict`.
+* Machine-local pretrained fallback path: `$HARNESS_PRETRAINED_ZSTD_DICT` or `%LOCALAPPDATA%\DevCentr\Harness\pretrained-tool-dict.zstdict` (POSIX: `$XDG_DATA_HOME/devcentr/harness/pretrained-tool-dict.zstdict`). When used in a chat root, Harness snapshots it into `$CHAT_ROOT/dicts/{dict_id}.zstdict` for portability.
+* **Privacy:** Never commit raw transcripts or pretrained `.zstdict` files built from local conversation history to git repositories.
+
+== CLI, HTTP, and MCP Surfaces
+
+[source,powershell]
+----
+# Append tool calls or outputs (hot for 48h by default)
+harness tool-event .\my-chat --node=coordinator --kind=tool_output --tool=read_file --call-id=c1 --text="..." --summary="read store.d"
+
+# Split inline <tool_call>/<tool_output> blocks out of model replies
+harness message .\my-chat --node=coordinator --role=assistant --text="..." --extract-tools
+
+# Sweep expired (>48h) entries into tool_blobs.bin
+harness compact .\my-chat --codec=zstd --level=3 --retention-hours=48
+harness compact .\my-chat --codec=lz4 --level=9 --gpu=auto --force
+
+# Configure policy, inspect stats, retrieve one blob, or train a session dictionary
+harness tool-blobs policy .\my-chat --codec=lz4 --level=1 --gpu=auto --retention-hours=48
+harness tool-blobs stats .\my-chat
+harness tool-blobs get .\my-chat --node=coordinator --blob=tb-... --gpu=always
+harness tool-blobs train-dict .\my-chat --dict-size=32768
+
+# Build follow-up LLM context (keep recent 4 tool pairs, strip older outputs)
+harness context .\my-chat --node=coordinator --keep-recent=4 --max-output-bytes=8192
+
+# Automated benchmark test bed (local Antigravity/Cursor/Grok data -> out-of-sample split)
+harness tool-blobs bench --auto-local --dict-size=32768 --batch-size=16 --save-dict=default --format=markdown
+----
+
+HTTP routes on `harness serve`: `GET /api/nodes/{id}/chat?expand=true`, `GET /api/nodes/{id}/context`, `GET /api/nodes/{id}/tool-blobs/{blobId}`, `GET /api/tool-blobs/stats`, `GET|POST /api/tool-blobs/policy`, `POST /api/tool-blobs/compact`, `POST /api/tool-blobs/train-dict`, `POST /api/tool-event`, and `compression` details in `GET /api/health`.
+
+MCP thin deep-dive tool: `harness_tool_blob_get` (`nodeId`, `blobId`, optional `gpu`).

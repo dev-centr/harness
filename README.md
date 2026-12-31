@@ -37,6 +37,7 @@ Harness is **D only**, enables **tgc** (thread-local GC) by default, persists it
 | **env guard** | Automatic Windows `PATH` truncation detection & process repair on launch; desk alert banner + `GET /api/env-health` linking to [Windows PATH truncation docs](https://docs.devcentr.org/general-knowledge/reference/windows-path-truncation/) |
 | **session** | Shared control plane: sibling threads, `harness serve` `/api/session/*`, `harness mcp`, `harness acp` |
 | **mailbox** | Per-object subscriber mailboxes, atomic WAL-backed `commit_delta` with CAS, coalesced latent digests vs. urgent wakeups, and micro-batch warning policy ([spec](docs/subscriber-mailbox-spec.adoc)) |
+| **tool blobs** | Binary framed `HTB1` tool-call/tool-output compression with 48h uncompressed retention, switchable `zstd` (1–3 + dictionaries) or `lz4` (`lz4_decompress_safe`, 0–12 fast/HC), OpenCL GPU batch decompression with CPU fallback, follow-up context stripping, and real-data benchmark suite ([spec](docs/tool-call-compression.adoc)) |
 
 ## Contents
 
@@ -88,9 +89,13 @@ Matches [actor-model-agentic-ui](https://docs.devcentr.org/tools/agent-rules/act
 ```
 $CHAT_ROOT/
   graph.json
+  storage_policy.json
+  tool_dict.zstdict
+  dicts/{dict_id}.zstdict
   orchestrator/meta.jsonl
   nodes/{id}/meta.json
   nodes/{id}/chat.jsonl
+  nodes/{id}/tool_blobs.bin
   timeline/bookmarks.jsonl
 ```
 

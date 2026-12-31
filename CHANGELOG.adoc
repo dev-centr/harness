@@ -2,6 +2,16 @@
 :toc: preamble
 :toclevels: 3
 
+== 2026-12-31
+
+=== Tool-call/tool-output compression (`zstd` + `lz4`), GPU decompression, and benchmark suite
+
+* Added `source/harness/zstd.d` (dynamic `libzstd` loader with dictionary API and silent `zstd` CLI fallback), `source/harness/lz4.d` (dynamic `liblz4` loader + wire-compatible pure-D fast/HC encoder and bounds-checked `lz4_decompress_safe`), and `source/harness/gpudecomp.d` (OpenCL GPU parallel batch `lz4_decompress_safe_batch` kernel with automatic CPU fallback and SHA-256 verification).
+* Added `source/harness/toolblobs.d` implementing binary framed `HTB1` storage (`nodes/{id}/tool_blobs.bin`, zero base64 overhead), default **48-hour (2-day) uncompressed retention** (with optional capture-time compression), 128-byte minimum threshold, switchable `zstd` levels `1..3` (default `3`, immutable dict snapshots + pretrained fallback) and `lz4` levels `0..12` (default `1`), inline `<tool_call>`/`<tool_output>` extraction, and intelligent follow-up `buildModelContext` tool-output stripping.
+* Added `source/harness/bench.d` (`harness tool-blobs bench --auto-local`) providing an out-of-sample benchmark test bed across local Antigravity, Cursor, and Grok transcripts comparing line-level vs batch-level vs file-level compression, pretrained `zstd` dictionary gains, `lz4` fast/HC levels, and OpenCL GPU vs CPU decompression throughput.
+* Extended `ChatLine` with `ToolBlobRef` and optional tool metadata, wired `ChatStore` (`appendToolCall`, `appendToolOutput`, `appendMessageExtractingTools`, `readChat(..., expandToolBlobs)`), CLI commands (`tool-event`, `compact`, `tool-blobs`, `context`), HTTP routes (`/api/tool-event`, `/api/tool-blobs/*`, `/api/nodes/{id}/context`, `/api/nodes/{id}/tool-blobs/{blobId}`, `?expand=true`, `compression` in `/api/health`), thin MCP tool `harness_tool_blob_get`, and Desk UI Fork pill expansion.
+* Added `tests/toolblobs_test.d` and `docs/tool-call-compression.adoc`.
+
 == 2026-12-30
 
 === Filesystem subscriber mailbox, atomic `commit_delta`, and warning policy gate

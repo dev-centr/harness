@@ -1,6 +1,9 @@
 module harness.app;
 
 import harness.acp;
+import harness.bench;
+import harness.gpudecomp;
+import harness.lz4;
 import harness.mailbox;
 import harness.mcp;
 import harness.mixr;
@@ -14,8 +17,10 @@ import harness.session;
 import harness.skillrouter;
 import harness.store;
 import harness.styleprofile;
+import harness.toolblobs;
 import harness.turnstatus;
 import harness.warning_policy;
+import harness.zstd;
 
 import std.array : split;
 import std.conv : to;
@@ -101,6 +106,14 @@ int main(string[] args)
         return cmdCommitDelta(args);
     case "warning-policy":
         return cmdWarningPolicy(args);
+    case "tool-event":
+        return cmdToolEvent(args);
+    case "compact":
+        return cmdCompact(args);
+    case "tool-blobs":
+        return cmdToolBlobs(args);
+    case "context":
+        return cmdContext(args);
     default:
         printUsage();
         return 1;
@@ -151,9 +164,9 @@ int cmdSpawn(string[] args)
 int cmdMessage(string[] args)
 {
     string chatRoot, node, role = "user", text, turnStatusStr, reason;
-    bool proposeSpawn;
+    bool proposeSpawn, extractTools;
     getopt(args, "node", &node, "role", &role, "text", &text, "propose-spawn", &proposeSpawn,
-        "turn-status", &turnStatusStr, "reason", &reason);
+        "turn-status", &turnStatusStr, "reason", &reason, "extract-tools", &extractTools);
     if (args.length < 2 || !node.length || !text.length)
         return 1;
     chatRoot = args[1];
@@ -171,7 +184,17 @@ int cmdMessage(string[] args)
     }
     if (reason.length)
         line.turnStatusReason = reason;
-    auto lineNo = store.appendChat(node, line);
+    size_t lineNo;
+    size_t[] extractedLines;
+    if (extractTools)
+    {
+        extractedLines = store.appendMessageExtractingTools(node, line);
+        lineNo = extractedLines.length ? extractedLines[0] : 0;
+    }
+    else
+    {
+        lineNo = store.appendChat(node, line);
+    }
     auto updated = store.loadNode(node);
     if (role == "user" && proposeSpawn)
     {
@@ -187,6 +210,8 @@ int cmdMessage(string[] args)
     }
     JSONValue o = JSONValue.emptyObject;
     o["line"] = JSONValue(lineNo);
+    if (extractTools)
+        o["extractedCount"] = JSONValue(cast(long)(extractedLines.length > 0 ? extractedLines.length - 1 : 0));
     if (updated.turnStatus != TurnStatus.none)
     {
         o["turnStatus"] = JSONValue(cast(string) updated.turnStatus);
@@ -1021,6 +1046,291 @@ int cmdWarningPolicy(string[] args)
     }
 }
 
+int cmdToolEvent(string[] args)
+{
+    string node, kind = "tool_output", toolName, callId, text, summary, at;
+    bool isError;
+    getopt(args,
+        "node", &node,
+        "kind", &kind,
+        "tool", &toolName,
+        "call-id", &callId,
+        "text", &text,
+        "summary", &summary,
+        "is-error", &isError,
+        "at", &at);
+    if (args.length < 2 || !node.length)
+    {
+        stderr.writeln("Usage: harness tool-event <chat-root> --node=... --kind=tool_call|tool_output --tool=... [--call-id=...] --text=... [--summary=...] [--is-error] [--at=...]");
+        return 1;
+    }
+    if (kind != "tool_call" && kind != "tool_output")
+    {
+        stderr.writeln("bad_request: --kind must be tool_call or tool_output");
+        return 1;
+    }
+    ChatStore store = { root: args[1] };
+    size_t lineNo;
+    if (kind == "tool_call")
+        lineNo = store.appendToolCall(node, toolName, callId, text, summary, at);
+    else
+        lineNo = store.appendToolOutput(node, toolName, callId, text, isError, summary, at);
+
+    auto lines = store.readChat(node, 1, false);
+    JSONValue o = JSONValue.emptyObject;
+    o["node"] = JSONValue(node);
+    o["kind"] = JSONValue(kind);
+    o["line"] = JSONValue(cast(long) lineNo);
+    if (lines.length)
+        o["record"] = lines[$ - 1];
+    writeln(o.toPrettyString());
+    return 0;
+}
+
+int cmdCompact(string[] args)
+{
+    string node, codec, gpu;
+    int level = -999;
+    int retentionHours = -1;
+    int minBytes = -1;
+    bool force, trainDict, noDict;
+    getopt(args,
+        "node", &node,
+        "codec", &codec,
+        "level", &level,
+        "retention-hours", &retentionHours,
+        "min-bytes", &minBytes,
+        "gpu", &gpu,
+        "force", &force,
+        "train-dict", &trainDict,
+        "no-dict", &noDict);
+    if (args.length < 2)
+    {
+        stderr.writeln("Usage: harness compact <chat-root> [--node=...] [--codec=zstd|lz4] [--level=...] [--retention-hours=48] [--min-bytes=128] [--gpu=auto|always|off] [--force] [--train-dict] [--no-dict]");
+        return 1;
+    }
+    auto chatRoot = args[1];
+    auto policy = loadPolicy(chatRoot);
+    if (codec.length)
+    {
+        policy.codec = codec;
+        if (level == -999)
+            policy.compressionLevel = defaultLevelForCodec(codec);
+    }
+    if (level != -999)
+        policy.compressionLevel = level;
+    if (retentionHours >= 0)
+        policy.retentionHours = retentionHours;
+    if (minBytes >= 0)
+        policy.minCompressBytes = cast(uint) minBytes;
+    if (gpu.length)
+        policy.gpuDecompress = gpu;
+    if (noDict)
+        policy.useDictionary = false;
+
+    try
+    {
+        validatePolicy(policy);
+        ToolBlobStore tbs = { root: chatRoot };
+        CompactionReport report = node.length
+            ? tbs.compactNode(node, policy, force)
+            : tbs.compactAll(policy, force, trainDict);
+        writeln(report.toJson().toPrettyString());
+        return 0;
+    }
+    catch (Exception e)
+    {
+        stderr.writeln("error: ", e.msg);
+        return 1;
+    }
+}
+
+int cmdToolBlobs(string[] args)
+{
+    if (args.length < 2)
+    {
+        stderr.writeln("Usage: harness tool-blobs <stats|get|policy|train-dict|bench> [chat-root] [options]");
+        return 1;
+    }
+    auto sub = args[1];
+    auto subArgs = args[1 .. $];
+
+    string node, blobId, codec, gpu, saveDict, format = "json";
+    string[] sources;
+    int level = -999;
+    int retentionHours = -1;
+    int minBytes = -1;
+    int dictSize = 32_768;
+    int batchSize = 16;
+    int maxTrainMb = 8;
+    int maxEvalMb = 8;
+    bool compressOnCapture, noCompressOnCapture, autoLocal, useDictSet, noDict;
+
+    getopt(subArgs,
+        "node", &node,
+        "blob", &blobId,
+        "codec", &codec,
+        "level", &level,
+        "retention-hours", &retentionHours,
+        "min-bytes", &minBytes,
+        "gpu", &gpu,
+        "compress-on-capture", &compressOnCapture,
+        "no-compress-on-capture", &noCompressOnCapture,
+        "dict-size", &dictSize,
+        "use-dict", &useDictSet,
+        "no-dict", &noDict,
+        "auto-local", &autoLocal,
+        "source", &sources,
+        "batch-size", &batchSize,
+        "max-train-mb", &maxTrainMb,
+        "max-eval-mb", &maxEvalMb,
+        "save-dict", &saveDict,
+        "format", &format);
+
+    if (sub == "bench")
+    {
+        BenchConfig bcfg;
+        bcfg.autoLocal = autoLocal;
+        bcfg.sources = sources;
+        bcfg.dictSizeBytes = dictSize > 0 ? cast(size_t) dictSize : 32_768;
+        bcfg.batchSize = batchSize > 0 ? cast(size_t) batchSize : 16;
+        bcfg.maxTrainBytes = (maxTrainMb > 0 ? cast(size_t) maxTrainMb : 8) * 1024 * 1024;
+        bcfg.maxEvalBytes = (maxEvalMb > 0 ? cast(size_t) maxEvalMb : 8) * 1024 * 1024;
+        bcfg.saveDictPath = saveDict;
+        try
+        {
+            auto report = runCompressionBenchmark(bcfg);
+            if (format == "markdown" || format == "md")
+                writeln(formatBenchMarkdown(report));
+            else
+                writeln(report.toPrettyString());
+            return 0;
+        }
+        catch (Exception e)
+        {
+            stderr.writeln("error: ", e.msg);
+            return 1;
+        }
+    }
+
+    if (subArgs.length < 2)
+    {
+        stderr.writeln("Usage: harness tool-blobs ", sub, " <chat-root> [options]");
+        return 1;
+    }
+    auto chatRoot = subArgs[1];
+    ToolBlobStore tbs = { root: chatRoot };
+
+    try
+    {
+        switch (sub)
+        {
+        case "stats":
+            writeln(tbs.storageStats(node).toPrettyString());
+            return 0;
+
+        case "get":
+            if (!node.length || !blobId.length)
+            {
+                stderr.writeln("Usage: harness tool-blobs get <chat-root> --node=... --blob=... [--gpu=auto|always|off]");
+                return 1;
+            }
+            auto policy = loadPolicy(chatRoot);
+            if (gpu.length)
+                policy.gpuDecompress = gpu;
+            validatePolicy(policy);
+            JSONValue rec;
+            BlobReadResult br;
+            if (!tbs.getBlobById(node, blobId, policy, rec, br))
+            {
+                stderr.writeln("not_found: unknown blob " ~ blobId ~ " in node " ~ node);
+                return 1;
+            }
+            JSONValue o = JSONValue.emptyObject;
+            o["node"] = JSONValue(node);
+            o["blobId"] = JSONValue(blobId);
+            o["record"] = rec;
+            o["text"] = JSONValue(br.text);
+            o["decompressedBy"] = JSONValue(br.decompressedBy);
+            o["gpuFallback"] = JSONValue(br.gpuFallback);
+            if (br.fallbackReason.length)
+                o["fallbackReason"] = JSONValue(br.fallbackReason);
+            writeln(o.toPrettyString());
+            return 0;
+
+        case "policy":
+            auto policy = loadPolicy(chatRoot);
+            bool modified = false;
+            if (codec.length)
+            {
+                policy.codec = codec;
+                if (level == -999)
+                    policy.compressionLevel = defaultLevelForCodec(codec);
+                modified = true;
+            }
+            if (level != -999) { policy.compressionLevel = level; modified = true; }
+            if (retentionHours >= 0) { policy.retentionHours = retentionHours; modified = true; }
+            if (minBytes >= 0) { policy.minCompressBytes = cast(uint) minBytes; modified = true; }
+            if (gpu.length) { policy.gpuDecompress = gpu; modified = true; }
+            if (compressOnCapture) { policy.compressOnCapture = true; modified = true; }
+            if (noCompressOnCapture) { policy.compressOnCapture = false; modified = true; }
+            if (useDictSet) { policy.useDictionary = true; modified = true; }
+            if (noDict) { policy.useDictionary = false; modified = true; }
+            if (dictSize > 0 && dictSize != 32_768) { policy.dictSizeBytes = cast(uint) dictSize; modified = true; }
+            if (modified)
+                savePolicy(chatRoot, policy);
+            JSONValue o = JSONValue.emptyObject;
+            o["policy"] = policy.toJson();
+            o["updated"] = JSONValue(modified);
+            o["catalog"] = codecCatalogJson();
+            writeln(o.toPrettyString());
+            return 0;
+
+        case "train-dict":
+            auto size = dictSize > 0 ? cast(size_t) dictSize : 32_768;
+            writeln(tbs.trainSessionDictionary(size).toPrettyString());
+            return 0;
+
+        default:
+            stderr.writeln("Unknown tool-blobs subcommand: ", sub);
+            return 1;
+        }
+    }
+    catch (Exception e)
+    {
+        stderr.writeln("error: ", e.msg);
+        return 1;
+    }
+}
+
+int cmdContext(string[] args)
+{
+    string node;
+    int keepRecent = 4;
+    int maxOutputBytes = 8_192;
+    bool keepOutputs, stripInputs;
+    getopt(args,
+        "node", &node,
+        "keep-recent", &keepRecent,
+        "keep-outputs", &keepOutputs,
+        "strip-inputs", &stripInputs,
+        "max-output-bytes", &maxOutputBytes);
+    if (args.length < 2 || !node.length)
+    {
+        stderr.writeln("Usage: harness context <chat-root> --node=... [--keep-recent=4] [--keep-outputs] [--strip-inputs] [--max-output-bytes=8192]");
+        return 1;
+    }
+    ToolBlobStore tbs = { root: args[1] };
+    ContextPolicy cp;
+    cp.keepRecentToolPairs = keepRecent >= 0 ? cast(size_t) keepRecent : 0;
+    cp.stripOlderToolOutputs = !keepOutputs;
+    cp.stripOlderToolInputs = stripInputs;
+    cp.maxInlineToolOutputBytes = maxOutputBytes >= 0 ? cast(size_t) maxOutputBytes : 0;
+    auto proj = tbs.buildModelContext(node, cp);
+    writeln(proj.toJson().toPrettyString());
+    return 0;
+}
+
 void printUsage()
 {
     writeln(`harness — DevCentr actor-model harness (D + tgc)
@@ -1028,7 +1338,11 @@ void printUsage()
 Commands:
   harness init <chat-root> [--title=...]
   harness spawn <chat-root> --parent=... --type=task|discussion|disambiguation [--title=...] [--model=...] [--style=...]
-  harness message <chat-root> --node=... --text=... [--role=...] [--turn-status=...] [--reason=...] [--propose-spawn]
+  harness message <chat-root> --node=... --text=... [--role=...] [--turn-status=...] [--reason=...] [--propose-spawn] [--extract-tools]
+  harness tool-event <chat-root> --node=... --kind=tool_call|tool_output --tool=... [--call-id=...] --text=... [--summary=...] [--is-error] [--at=...]
+  harness compact <chat-root> [--node=...] [--codec=zstd|lz4] [--level=...] [--retention-hours=48] [--min-bytes=128] [--gpu=auto|always|off] [--force] [--train-dict] [--no-dict]
+  harness tool-blobs <stats|get|policy|train-dict|bench> [chat-root] [options]
+  harness context <chat-root> --node=... [--keep-recent=4] [--keep-outputs] [--strip-inputs] [--max-output-bytes=8192]
   harness prompt <chat-root> --node=... --text=... [--caller=...]
   harness steer <chat-root> --node=... --text=... [--caller=...]
   harness interrupt <chat-root> --node=... [--caller=...]

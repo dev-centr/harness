@@ -21,6 +21,15 @@ harness statuses
 harness peek .\my-chat --node=coordinator
 harness steer .\my-chat --node=coordinator --text="focus on reference docs"
 
+# Inspect, compact, and retrieve tool-call/tool-output blobs (zstd 1-3 or lz4 0-12, 48h retention, GPU->CPU)
+harness tool-event .\my-chat --node=coordinator --kind=tool_output --tool=read_file --call-id=c1 --text="..." --summary="read file"
+harness compact .\my-chat --codec=zstd --level=3 --retention-hours=48
+harness tool-blobs stats .\my-chat
+harness tool-blobs policy .\my-chat --codec=lz4 --level=9 --gpu=auto
+harness tool-blobs get .\my-chat --node=coordinator --blob=tb-...
+harness tool-blobs bench --auto-local --dict-size=32768 --format=markdown
+harness context .\my-chat --node=coordinator --keep-recent=4
+
 # Serve local desk HTTP + /api/session/*
 harness serve .\my-chat --port=8765
 

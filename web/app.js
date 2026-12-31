@@ -246,13 +246,49 @@ function isFilteredOut(node) {
   return effectiveStatus(node) !== activeStatusFilter;
 }
 
+function formatBytes(n) {
+  const b = Number(n) || 0;
+  if (b < 1024) return `${b} B`;
+  if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
+  return `${(b / (1024 * 1024)).toFixed(2)} MB`;
+}
+
 function chatLineHtml(l) {
+  if (l && l.tool_blob && l.tool_blob.blob_id) {
+    const tb = l.tool_blob;
+    const kind = l.event_kind || 'tool_output';
+    const tool = l.tool_name || 'tool';
+    const raw = Number(tb.raw_bytes) || 0;
+    const comp = Number(tb.compressed_bytes) || 0;
+    const pct = raw > 0 ? Math.round(((raw - comp) / raw) * 100) : 0;
+    const summary = l.summary ? ` <span class="tool-blob-summary">— ${esc(l.summary)}</span>` : '';
+    const expanded = l.tool_blob_expanded && l.text
+      ? `<pre class="tool-blob-body">${esc(l.text)}</pre>`
+      : `<div class="tool-blob-body-slot" data-blob-id="${esc(tb.blob_id)}"></div>`;
+    return `<li class="is-${esc(l.role)} is-tool-blob">
+      <div class="tool-blob-pill">
+        <span class="tool-blob-kind">${esc(kind)}</span>
+        <strong>${esc(tool)}</strong>
+        <span class="tool-blob-codec">${esc(tb.codec || 'zstd')}</span>
+        <span class="tool-blob-size">${formatBytes(raw)} → ${formatBytes(comp)} (${pct}% saved)</span>
+        ${summary}
+        <button type="button" class="tool-blob-expand" data-blob-id="${esc(tb.blob_id)}">${l.tool_blob_expanded ? 'Expanded' : 'Expand'}</button>
+      </div>
+      ${expanded}
+    </li>`;
+  }
+  if (l && (l.event_kind === 'tool_call' || l.event_kind === 'tool_output')) {
+    const tool = l.tool_name || 'tool';
+    const label = l.summary ? `${l.event_kind} · ${tool} — ${l.summary}` : `${l.event_kind} · ${tool}`;
+    return `<li class="is-${esc(l.role)} is-tool-hot"><span class="tool-blob-kind">${esc(label)}</span><pre class="tool-blob-body">${esc(l.text)}</pre></li>`;
+  }
   return `<li class="is-${esc(l.role)}"><span class="line-text">${esc(l.text)}</span>${lineStatusPillHtml(l)}</li>`;
 }
 
-/** Discussion cadence lines only — hide system/worker scrap from main panel. */
+/** Discussion cadence lines only — hide system/worker/tool scrap from main panel. */
 function isDiscussionLine(line) {
   if (line.role === 'system') return false;
+  if (line.event_kind === 'tool_call' || line.event_kind === 'tool_output') return false;
   return true;
 }
 
@@ -507,7 +543,30 @@ async function openFork(nodeId) {
   if (sel) sel.value = node.turnStatus || '';
 
   const { lines } = await api(`/api/nodes/${nodeId}/chat`);
-  $('fork-lines').innerHTML = (lines || []).map(chatLineHtml).join('');
+  const forkList = $('fork-lines');
+  forkList.innerHTML = (lines || []).map(chatLineHtml).join('');
+  forkList.querySelectorAll('.tool-blob-expand').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const blobId = btn.dataset.blobId;
+      const slot = forkList.querySelector(`.tool-blob-body-slot[data-blob-id="${CSS.escape(blobId)}"]`);
+      if (!slot || !forkNodeId) return;
+      if (slot.dataset.loaded === '1') {
+        slot.hidden = !slot.hidden;
+        btn.textContent = slot.hidden ? 'Expand' : 'Hide';
+        return;
+      }
+      btn.textContent = 'Loading…';
+      try {
+        const res = await api(`/api/nodes/${encodeURIComponent(forkNodeId)}/tool-blobs/${encodeURIComponent(blobId)}`);
+        const meta = res.decompressedBy ? `<div class="tool-blob-meta">decompressed via <code>${esc(res.decompressedBy)}</code>${res.gpuFallback ? ` (CPU fallback: ${esc(res.fallbackReason || '')})` : ''}</div>` : '';
+        slot.innerHTML = `${meta}<pre class="tool-blob-body">${esc(res.text || '')}</pre>`;
+        slot.dataset.loaded = '1';
+        btn.textContent = 'Hide';
+      } catch {
+        btn.textContent = 'Error';
+      }
+    });
+  });
 
   renderWorkers(graphData.nodes);
   if (viewMode === 'tree') renderTree(graphData.nodes);
