@@ -27,8 +27,22 @@ import std.conv : to;
 import std.getopt;
 import std.json : JSONValue;
 import std.stdio;
+import dui.cli_launch : CliLaunchSpec;
+import dui.window.cli_launch_window : runCliWithLaunchWindow, runServiceWithLaunchWindow;
 
 int main(string[] args)
+{
+    CliLaunchSpec spec;
+    spec.toolName = "Harness";
+    // mcp and acp speak JSON-RPC on stdin/stdout. Do not capture those streams.
+    if (args.length > 1 && (args[1] == "mcp" || args[1] == "acp"))
+        return runHarnessCli(args);
+    if (args.length > 1 && (args[1] == "serve" || args[1] == "rpc-serve"))
+        return runServiceWithLaunchWindow(spec, () => runHarnessCli(args));
+    return runCliWithLaunchWindow(spec, () => runHarnessCli(args));
+}
+
+int runHarnessCli(string[] args)
 {
     auto pathHealth = ensureWindowsPathHealth();
     if (pathHealth.status == "fixed")

@@ -14,6 +14,7 @@ configuration "application" {
     mainSourceFile "source/harness/app.d"
     sourcePaths "source"
     versions "Tgc_default"
+    dependency "dui" repository="git+https://github.com/dlang-supplemental/dui.git" version="f27861ceea44836e4c2754a7b7c6c1a09f53482c"
 }
 
 configuration "minimal" {
@@ -22,10 +23,12 @@ configuration "minimal" {
     sourcePaths "source"
     versions "Tgc_default" "ProtorpcNoNetwork"
     subConfiguration "protorpc" "minimal"
+    dependency "dui" repository="git+https://github.com/dlang-supplemental/dui.git" version="f27861ceea44836e4c2754a7b7c6c1a09f53482c"
 }
 
 configuration "unittest" {
     targetType "library"
     sourcePaths "source" "tests"
     versions "Tgc_default"
+    dependency "dui" repository="git+https://github.com/dlang-supplemental/dui.git" version="f27861ceea44836e4c2754a7b7c6c1a09f53482c"
 }

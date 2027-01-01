@@ -2,6 +2,14 @@
 :toc: preamble
 :toclevels: 3
 
+== 2027-01-01
+
+=== File-manager launch notice
+
+* Starting `harness` from a file manager shows a notice window with the command output.
+* `mcp` and `acp` keep their stdio protocol and do not open that window.
+* Closing the notice leaves `serve` and `rpc-serve` running.
+
 == 2026-12-31
 
 === Tool-call/tool-output compression (`zstd` + `lz4`), GPU decompression, and benchmark suite
